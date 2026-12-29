@@ -9,7 +9,9 @@ final class PreviewOverlay {
 
     static let maxItems = 5
     private static let cardSpacing: CGFloat = 10
-    private static let batchBarHeight: CGFloat = 54
+    /// Non-card chrome: the mode row (tallest with the Copy for AI button),
+    /// the hairline divider, the batch buttons, and the gap to the first card.
+    private static let batchBarHeight: CGFloat = 60
     /// Extra panel height for the savings pill row under the batch buttons.
     private static let savingsRowHeight: CGFloat = 24
 
@@ -240,7 +242,7 @@ final class PreviewOverlay {
         let includeOCR = defaults.object(forKey: AgentToolkitSettings.includeOCRKey) as? Bool ?? true
         let metadata = defaults.bool(forKey: AgentToolkitSettings.includeMetadataKey)
         let target = defaults.string(forKey: AgentToolkitSettings.targetKey)
-            .flatMap(AgentToolkitSettings.Target.init(rawValue:)) ?? .generic
+            .flatMap(AgentToolkitSettings.Target.init(persistedValue:)) ?? .generic
         let board = NSPasteboard.general
         let count = board.changeCount
         do {
@@ -783,24 +785,49 @@ struct PreviewDeckView: View {
 
     private var pinnedLeft: Bool { overlay.position == .bottomLeft }
 
+    /// Batch titles make each action's scope explicit: "All" when the whole
+    /// deck is the target, the selected count otherwise, so an action never
+    /// looks like it might act on a single card. Large cards fit the full
+    /// "… All (N)" form; smaller cards drop the count to stay within the
+    /// width the bar already used.
+    private func batchTitle(_ verb: String) -> String {
+        if overlay.selection.ordered.isEmpty {
+            return overlay.cardSize == .large ? "\(verb) All (\(overlay.items.count))" : "\(verb) All"
+        }
+        return "\(verb) (\(overlay.batchItems.count))"
+    }
+
+    /// "Copy for AI (All 3)" for the whole deck, or the selected count.
+    private var aiTitle: String {
+        let scope = overlay.selection.ordered.isEmpty
+            ? "All \(overlay.items.count)" : "\(overlay.batchItems.count)"
+        return "Copy for AI (\(scope))"
+    }
+
     var body: some View {
         VStack(alignment: pinnedLeft ? .leading : .trailing, spacing: 10) {
-            HStack {
-                if agentEnabled {
-                    deckButton("Copy for LLM") { Task { await overlay.copyForLLM() } }
-                }
-                Toggle("Agent", isOn: $agentEnabled)
-                    .toggleStyle(.switch)
-                    .controlSize(.mini)
-                    .font(.caption)
-                    .accessibilityLabel("Agent Mode")
-            }
             VStack(alignment: pinnedLeft ? .leading : .trailing, spacing: 4) {
+                HStack {
+                    if agentEnabled {
+                        deckButton(aiTitle) { Task { await overlay.copyForLLM() } }
+                    }
+                    Toggle("AI Mode", isOn: $agentEnabled)
+                        .toggleStyle(.switch)
+                        .controlSize(.mini)
+                        .font(.caption)
+                        .accessibilityLabel("AI Mode")
+                }
+                // A hairline keeps the persistent mode separate from the
+                // one-shot selection actions below it.
+                Rectangle()
+                    .fill(.white.opacity(0.14))
+                    .frame(height: 0.5)
+                    .frame(maxWidth: .infinity)
+                    .accessibilityHidden(true)
                 HStack(spacing: 4) {
-                    let count = overlay.batchItems.count
-                    deckButton("Copy (\(count))") { Task { await overlay.copyBatch(paste: false) } }
-                    deckButton("Paste (\(count))") { Task { await overlay.copyBatch(paste: true) } }
-                    deckButton("Save (\(count))") { overlay.saveAll() }
+                    deckButton(batchTitle("Copy")) { Task { await overlay.copyBatch(paste: false) } }
+                    deckButton(batchTitle("Paste")) { Task { await overlay.copyBatch(paste: true) } }
+                    deckButton(batchTitle("Save")) { overlay.saveAll() }
                         .disabled(!overlay.hasStagedItems)
                     deckButton("Clear") { overlay.clearSelection() }
                         .disabled(overlay.selection.ordered.isEmpty)

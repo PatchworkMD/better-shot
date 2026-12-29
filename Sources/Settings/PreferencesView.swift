@@ -100,7 +100,7 @@ struct PreferencesView: View {
                         removal: .opacity
                     ))
             }
-            .animation(.easeOut(duration: 0.18), value: navigation.page)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: navigation.page)
             .toggleStyle(.switch)
             .scrollIndicators(.hidden)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -876,7 +876,7 @@ struct CaptureSettingsTab: View {
     @AppStorage(AgentToolkitSettings.targetKey) private var agentTarget = AgentToolkitSettings.Target.generic.rawValue
 
     private var agentTargetProfile: AgentToolkitSettings.Target {
-        AgentToolkitSettings.Target(rawValue: agentTarget) ?? .generic
+        AgentToolkitSettings.Target(persistedValue: agentTarget) ?? .generic
     }
 
     @AppStorage("bs_selfTimerDelay") private var selfTimerRaw: Int = 0
@@ -1004,7 +1004,7 @@ struct CaptureSettingsTab: View {
             }
 
             SettingsGroup("Agent Toolkit") {
-                SettingToggle("Agent Mode", caption: "Prepare compact captures and optional on-device text for Copy for LLM.", isOn: $agentEnabled)
+                SettingToggle("Agent Mode", caption: "Prepare compact captures and optional on-device text for Copy for AI.", isOn: $agentEnabled)
                 SettingsDivider()
                 SettingRow("Image long edge", caption: "Tall scroll captures can use multiple parts.") {
                     Picker("Image long edge", selection: $agentLongEdge) {
@@ -1023,7 +1023,7 @@ struct CaptureSettingsTab: View {
                 SettingRow("Target profile", caption: "Preferred destination for compact captures.") {
                     Picker("Target profile", selection: $agentTarget) {
                         ForEach(AgentToolkitSettings.Target.allCases, id: \.rawValue) { target in
-                            Text(target.rawValue).tag(target.rawValue)
+                            Text(target.displayName).tag(target.rawValue)
                         }
                     }
                     .labelsHidden()
