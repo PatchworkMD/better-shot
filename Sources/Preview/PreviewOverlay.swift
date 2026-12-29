@@ -10,6 +10,8 @@ final class PreviewOverlay {
     static let maxItems = 5
     private static let cardSpacing: CGFloat = 10
     private static let batchBarHeight: CGFloat = 54
+    /// Extra panel height for the savings pill row under the batch buttons.
+    private static let savingsRowHeight: CGFloat = 24
 
     private enum Visibility {
         case shown, hiddenByUser, hiddenForEditor
@@ -20,6 +22,10 @@ final class PreviewOverlay {
     private(set) var items: [URL] = []
     private(set) var selection = DeckSelection()
     private(set) var savingItems: Set<URL> = []
+    /// Savings of the most recent Agent Toolkit derivative batch, shown in
+    /// the batch bar while Agent Mode is on. Cleared when any batch capture
+    /// leaves the deck so the pill never describes stale cards.
+    private(set) var agentSavings: DeckAgentSavings?
     /// Deck thumbnails keyed by URL and the card size they were decoded for,
     /// so a settings change re-renders instead of serving a stale scale.
     private var thumbnailCache: [ThumbnailKey: NSImage] = [:]
@@ -46,6 +52,7 @@ final class PreviewOverlay {
     private(set) var position = AppPreferences.overlayPosition
     private var mouseMovedGlobalMonitor: Any?
     private var mouseMovedLocalMonitor: Any?
+    private var escapeLocalMonitor: Any?
     private var panelGeneration: UInt = 0
     private var isBatchRunning = false
 
@@ -57,10 +64,18 @@ final class PreviewOverlay {
         let extraCards = CGFloat(max(items.count - 1, 0))
         let height = base.height
             + extraCards * (size.thumbnailSize.height + Self.cardSpacing)
-            + (items.isEmpty ? 0 : Self.batchBarHeight)
+            + (items.isEmpty ? 0 : Self.batchBarHeight + (showsAgentSavings ? Self.savingsRowHeight : 0))
         return CGSize(width: max(base.width, 212 + edgeMargin), height: DeckLayoutPlan(
             contentHeight: height, availableHeight: targetScreen?.visibleFrame.height ?? height
         ).panelHeight)
+    }
+
+    /// Whether the batch bar shows the Agent savings pill. Reading the
+    /// toggle synchronously keeps the panel height in the same layout pass
+    /// as the view's `@AppStorage`-driven pill.
+    private var showsAgentSavings: Bool {
+        (UserDefaults.standard.object(forKey: AgentToolkitSettings.enabledKey) as? Bool ?? false)
+            && agentSavings != nil
     }
 
     private init() {}
@@ -105,6 +120,7 @@ final class PreviewOverlay {
         cancelScheduledDismiss(for: url)
         items.removeAll { $0 == url }
         selection.prune(to: items)
+        if agentSavings?.urls.contains(url) == true { agentSavings = nil }
         thumbnailCache = thumbnailCache.filter { $0.key.url != url }
         if items.isEmpty {
             dismiss()
@@ -117,6 +133,7 @@ final class PreviewOverlay {
     func dismiss() {
         visibility = .shown
         failedSaves.removeAll()
+        agentSavings = nil
         for url in Array(shareIDs.keys) { cancelShare(for: url) }
         shareStatuses.removeAll()
         toastURL = nil
@@ -172,6 +189,10 @@ final class PreviewOverlay {
         if panel == nil { createPanel() }
         positionPanel()
         panel?.orderFrontRegardless()
+        // The deck becomes key only when no other BetterShot window holds
+        // key state, so Esc clears the selection right after a capture
+        // without ever stealing focus from the editor or Settings.
+        if NSApp.keyWindow == nil { panel?.makeKey() }
         startMouseTrackingIfNeeded()
         updatePointerPresence()
         refreshDismissalDeadlines()
@@ -197,6 +218,10 @@ final class PreviewOverlay {
     func clearSelection() { selection.clear() }
 
     func select(_ url: URL, extending: Bool) {
+        // Selecting makes the deck key, like a clicked palette, so Esc clears
+        // the selection without tab-focusing a card first. The panel never
+        // activates the app, so this only affects BetterShot's own windows.
+        if let panel, !panel.isKey { panel.makeKey() }
         if extending { selection.extend(to: url, in: items) }
         else { selection.toggle(url) }
     }
@@ -220,19 +245,31 @@ final class PreviewOverlay {
         let count = board.changeCount
         do {
             var items: [AgentCaptureBatch.Item] = []
+            var originalBytes = 0
+            var compactBytes = 0
             let images = urls.filter { !Self.isVideo($0) }
             if !images.isEmpty {
                 let captures = try await AgentCaptureBatch.prepare(images, longEdge: edge > 0 ? edge : nil,
                                                                    includeOCR: includeOCR, target: target)
+                for capture in captures {
+                    originalBytes += capture.image.originalBytes
+                    compactBytes += capture.image.compactBytes
+                }
                 items = captures.map(AgentCaptureBatch.Item.capture)
             }
             for url in urls where Self.isVideo(url) {
-                items.append(.recording(try await compactRecording(for: url)))
+                let recording = try await compactRecording(for: url)
+                originalBytes += recording.originalBytes
+                compactBytes += recording.compactBytes
+                items.append(.recording(recording))
             }
             guard AgentCaptureBatch.write(items, metadata: metadata, to: board, expecting: count) else {
                 showBatchFailure("The clipboard changed or could not be written.")
                 return
             }
+            agentSavings = originalBytes > 0
+                ? DeckAgentSavings(urls: urls, originalBytes: originalBytes, compactBytes: compactBytes)
+                : nil
         } catch {
             showBatchFailure("One or more captures could not be prepared.")
         }
@@ -523,13 +560,26 @@ final class PreviewOverlay {
             MainActor.assumeIsolated { self?.handleMouseMoved() }
             return event
         }
+        // Belt-and-suspenders next to the panel's cancelOperation: consume
+        // Esc before the responder chain, but only when it targets the deck
+        // panel itself, so other BetterShot windows keep their own Esc.
+        escapeLocalMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            let consume = MainActor.assumeIsolated {
+                guard let self, event.keyCode == 53, event.window === self.panel else { return false }
+                self.clearSelection()
+                return true
+            }
+            return consume ? nil : event
+        }
     }
 
     private func stopMouseTracking() {
         if let monitor = mouseMovedGlobalMonitor { NSEvent.removeMonitor(monitor) }
         if let monitor = mouseMovedLocalMonitor { NSEvent.removeMonitor(monitor) }
+        if let monitor = escapeLocalMonitor { NSEvent.removeMonitor(monitor) }
         mouseMovedGlobalMonitor = nil
         mouseMovedLocalMonitor = nil
+        escapeLocalMonitor = nil
         pendingDisplayUpdate?.cancel()
         pendingDisplayUpdate = nil
         mouseInsidePanel = false
@@ -615,6 +665,10 @@ final class PreviewOverlay {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.isMovableByWindowBackground = false
 
+        // Esc clears the selection whenever the panel is key, without a
+        // focused card routing the responder chain first.
+        panel.clearSelectionOnEscape = { [weak self] in self?.clearSelection() }
+
         let hostingView = NSHostingView(rootView: PreviewDeckView(overlay: self))
         panel.contentView = hostingView
 
@@ -698,11 +752,28 @@ final class PreviewOverlay {
 }
 
 private final class PreviewDeckPanel: NSPanel {
+    var clearSelectionOnEscape: (() -> Void)?
+
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+
+    /// Esc (and ⌘.) clears the deck selection whenever the panel is key.
+    override func cancelOperation(_ sender: Any?) {
+        if let clearSelectionOnEscape {
+            clearSelectionOnEscape()
+        } else {
+            super.cancelOperation(sender)
+        }
+    }
 }
 
 // MARK: - Preview Deck SwiftUI View
+
+private extension Animation {
+    /// Crisp, interruptible spring for deck selection, badge, and elevation
+    /// feedback. Re-targets mid-flight when clicks land faster than it settles.
+    static var deckCrisp: Animation { .spring(response: 0.22, dampingFraction: 0.86) }
+}
 
 struct PreviewDeckView: View {
     let overlay: PreviewOverlay
@@ -724,17 +795,24 @@ struct PreviewDeckView: View {
                     .font(.caption)
                     .accessibilityLabel("Agent Mode")
             }
-            HStack(spacing: 4) {
-                let count = overlay.batchItems.count
-                deckButton("Copy (\(count))") { Task { await overlay.copyBatch(paste: false) } }
-                deckButton("Paste (\(count))") { Task { await overlay.copyBatch(paste: true) } }
-                deckButton("Save (\(count))") { overlay.saveAll() }
-                    .disabled(!overlay.hasStagedItems)
-                deckButton("Clear") { overlay.clearSelection() }
-                    .disabled(overlay.selection.ordered.isEmpty)
+            VStack(alignment: pinnedLeft ? .leading : .trailing, spacing: 4) {
+                HStack(spacing: 4) {
+                    let count = overlay.batchItems.count
+                    deckButton("Copy (\(count))") { Task { await overlay.copyBatch(paste: false) } }
+                    deckButton("Paste (\(count))") { Task { await overlay.copyBatch(paste: true) } }
+                    deckButton("Save (\(count))") { overlay.saveAll() }
+                        .disabled(!overlay.hasStagedItems)
+                    deckButton("Clear") { overlay.clearSelection() }
+                        .disabled(overlay.selection.ordered.isEmpty)
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("Capture Deck batch actions")
+                if agentEnabled, let savings = overlay.agentSavings {
+                    savingsPill(savings)
+                }
             }
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("Capture Deck batch actions")
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: overlay.agentSavings)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: agentEnabled)
             ViewThatFits(in: .vertical) {
                 cards.fixedSize(horizontal: false, vertical: true)
                 ScrollView {
@@ -750,7 +828,7 @@ struct PreviewDeckView: View {
         .opacity(visible || reduceMotion ? 1 : 0)
         .scaleEffect(visible || reduceMotion ? 1 : 0.98, anchor: pinnedLeft ? .bottomLeading : .bottomTrailing)
         .onAppear {
-            withAnimation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.86)) {
+            withAnimation(reduceMotion ? nil : Animation.deckCrisp) {
                 visible = true
             }
         }
@@ -773,12 +851,47 @@ struct PreviewDeckView: View {
 
     private func deckButton(_ title: String, action: @escaping () -> Void) -> some View {
         Button(title, action: action)
+            .buttonStyle(DeckCapsuleButtonStyle(reduceMotion: reduceMotion))
+    }
+
+    /// Compact readout of the last Agent Toolkit batch's byte savings, shown
+    /// directly under the batch actions whenever Agent Mode is on.
+    private func savingsPill(_ savings: DeckAgentSavings) -> some View {
+        Group {
+            if let summary = savings.summary {
+                HStack(spacing: 3) {
+                    Image(systemName: "arrow.down.circle.fill")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.7))
+                    Text(summary)
+                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.9))
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(.black.opacity(0.55), in: Capsule())
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text(savings.accessibilitySummary ?? summary))
+                .transition(.opacity)
+            }
+        }
+    }
+}
+
+/// Deck chrome button: a plain capsule that adds subtle pressed feedback
+/// without any default bezel, fading instead of scaling under Reduce Motion.
+private struct DeckCapsuleButtonStyle: ButtonStyle {
+    let reduceMotion: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
             .font(.system(size: 10, weight: .semibold))
-            .foregroundStyle(.white.opacity(0.9))
+            .foregroundStyle(.white.opacity(configuration.isPressed ? 0.7 : 0.9))
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
-            .background(.black.opacity(0.55), in: Capsule())
-            .buttonStyle(.plain)
+            .background(.black.opacity(configuration.isPressed ? 0.7 : 0.55), in: Capsule())
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.98 : 1)
+            .animation(reduceMotion ? nil : Animation.deckCrisp, value: configuration.isPressed)
     }
 }
 
@@ -789,6 +902,9 @@ struct PreviewCardView: View {
     let url: URL
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
+    /// Transient 0.98 press pulse on selection clicks; stays 1 under
+    /// Reduce Motion so the card never transforms.
+    @State private var pressPulseScale: CGFloat = 1
     @FocusState private var hasFocus: Bool
     @FocusState private var focusedAction: String?
     @AppStorage(AppPreferences.overlayToolLayoutKey) private var layoutData = Data()
@@ -841,6 +957,7 @@ struct PreviewCardView: View {
                         .onTapGesture {
                             let flags = NSEvent.modifierFlags
                             if flags.contains(.shift) || flags.contains(.command) {
+                                pulseSelectionPress()
                                 overlay.select(url, extending: flags.contains(.shift))
                             } else {
                                 openEditor()
@@ -885,6 +1002,7 @@ struct PreviewCardView: View {
                             .overlay(alignment: .top) {
                                 Text("\(index + 1)")
                                     .font(.caption.bold().monospacedDigit())
+                                    .contentTransition(reduceMotion ? .identity : .numericText())
                                     .padding(5)
                                     .background(.black, in: Circle())
                                     .foregroundStyle(.white)
@@ -892,9 +1010,16 @@ struct PreviewCardView: View {
                             }
                             .allowsHitTesting(false)
                             .accessibilityHidden(true)
+                            .transition(reduceMotion ? .opacity : .scale(scale: 0.5).combined(with: .opacity))
                     }
                 }
-                .shadow(color: .black.opacity(0.25), radius: 10, y: 4)
+                // Hover elevation: a 2% lift plus the deeper shadow the panel
+                // already keeps headroom for. Reduce Motion keeps the card
+                // perfectly still and only lets the shadow strengthen.
+                .shadow(color: .black.opacity(isHovered ? 0.32 : 0.25),
+                        radius: isHovered ? 14 : 10, y: isHovered ? 6 : 4)
+                .scaleEffect((reduceMotion ? 1 : (isHovered ? 1.02 : 1)) * pressPulseScale)
+                .animation(reduceMotion ? nil : Animation.deckCrisp, value: isHovered)
                 .onHover { hovering in
                     isHovered = hovering
                 }
@@ -941,9 +1066,10 @@ struct PreviewCardView: View {
         }
         .onKeyPress(.space) {
             overlay.select(url, extending: NSEvent.modifierFlags.contains(.shift))
+            pulseSelectionPress()
             return .handled
         }
-        .animation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.86), value: overlay.selection.ordered)
+        .animation(reduceMotion ? nil : Animation.deckCrisp, value: overlay.selection.ordered)
         // Keyed by URL and the current card size, so a Settings change re-decodes
         // instead of serving the stale scale from the cache.
         .task(id: "\(url.path)#\(overlay.thumbnailMaxEdge)") { await loadThumbnail() }
@@ -961,6 +1087,18 @@ struct PreviewCardView: View {
 
     private func openEditor() {
         overlay.openAnnotateEditor(for: url)
+    }
+
+    /// Subtle pressed feedback for selection clicks: dip to 0.98 on the crisp
+    /// deck spring, then settle back. Interruptible — a faster second click
+    /// re-targets the running spring. Skipped entirely under Reduce Motion.
+    private func pulseSelectionPress() {
+        guard !reduceMotion else { return }
+        withAnimation(Animation.deckCrisp) { pressPulseScale = 0.98 }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(140))
+            withAnimation(Animation.deckCrisp) { pressPulseScale = 1 }
+        }
     }
 
     private func loadThumbnail() async {
