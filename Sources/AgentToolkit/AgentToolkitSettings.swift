@@ -23,7 +23,7 @@ enum AgentToolkitSettings {
         /// Containers beyond JPEG and PNG that this destination reliably
         /// accepts. JPEG and PNG are always tried when ImageIO can write them;
         /// these are offered only when the destination also takes them.
-        var additionalCodecs: [UTType] {
+        nonisolated var additionalCodecs: [UTType] {
             switch self {
             case .generic: []
             case .claude, .codex: [.webP]

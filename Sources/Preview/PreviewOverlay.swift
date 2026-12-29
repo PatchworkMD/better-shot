@@ -162,6 +162,9 @@ final class PreviewOverlay {
             teardownPanel()
         }
         guard isPresented, !items.isEmpty else {
+            // A hidden deck keeps no pointer monitors, so no .mouseMoved events
+            // are delivered while hidden; showing reinstalls them.
+            stopMouseTracking()
             refreshDismissalDeadlines()
             return
         }

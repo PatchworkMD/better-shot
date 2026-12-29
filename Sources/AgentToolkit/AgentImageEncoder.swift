@@ -155,7 +155,7 @@ enum AgentImageEncoder {
 private extension CGImageAlphaInfo {
     /// Whether the image carries no usable alpha channel; JPEG cannot keep
     /// transparency, so it is only a candidate for fully opaque pixels.
-    var isOpaque: Bool {
+    nonisolated var isOpaque: Bool {
         switch self {
         case .none, .noneSkipFirst, .noneSkipLast: true
         default: false

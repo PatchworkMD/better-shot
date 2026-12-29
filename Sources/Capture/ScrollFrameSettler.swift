@@ -1,3 +1,5 @@
+// Scroll settlement comparison adapted from MacShot (GPLv3).
+// See Resources/Licenses/MacShot.txt.
 import CoreGraphics
 import Foundation
 
