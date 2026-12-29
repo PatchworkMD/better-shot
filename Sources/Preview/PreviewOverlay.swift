@@ -9,10 +9,16 @@ final class PreviewOverlay {
 
     static let maxItems = 5
     private static let cardSpacing: CGFloat = 10
-    private static let clearAllHeight: CGFloat = 26
+    private static let batchBarHeight: CGFloat = 30
 
-    private(set) var isPresented = false
+    private enum Visibility {
+        case shown, hiddenByUser, hiddenForEditor
+    }
+
+    private var visibility: Visibility = .shown
+    var isPresented: Bool { visibility == .shown && !items.isEmpty }
     private(set) var items: [URL] = []
+    private(set) var selection = DeckSelection()
     private(set) var savingItems: Set<URL> = []
     private(set) var thumbnails: [URL: NSImage] = [:]
     private var failedSaves: Set<URL> = []
@@ -30,6 +36,7 @@ final class PreviewOverlay {
     private var mouseMovedGlobalMonitor: Any?
     private var mouseMovedLocalMonitor: Any?
     private var panelGeneration: UInt = 0
+    private var isBatchRunning = false
 
     var currentScreen: NSScreen? { targetScreen }
 
@@ -39,8 +46,10 @@ final class PreviewOverlay {
         let extraCards = CGFloat(max(items.count - 1, 0))
         let height = base.height
             + extraCards * (size.thumbnailSize.height + Self.cardSpacing)
-            + (items.count > 1 ? Self.clearAllHeight : 0)
-        return CGSize(width: base.width, height: height)
+            + (items.isEmpty ? 0 : Self.batchBarHeight)
+        return CGSize(width: max(base.width, 212 + edgeMargin), height: DeckLayoutPlan(
+            contentHeight: height, availableHeight: targetScreen?.visibleFrame.height ?? height
+        ).panelHeight)
     }
 
     private init() {}
@@ -58,7 +67,6 @@ final class PreviewOverlay {
         }
         targetScreen = screen
 
-        isPresented = true
         refreshPresentation()
 
         if automaticallyDismiss { scheduleDismiss(for: url) }
@@ -73,6 +81,7 @@ final class PreviewOverlay {
         if toastURL == url { toastURL = nil }
         cancelScheduledDismiss(for: url)
         items.removeAll { $0 == url }
+        selection.prune(to: items)
         thumbnails.removeValue(forKey: url)
         if items.isEmpty {
             dismiss()
@@ -83,7 +92,7 @@ final class PreviewOverlay {
     }
 
     func dismiss() {
-        isPresented = false
+        visibility = .shown
         failedSaves.removeAll()
         for url in Array(shareIDs.keys) { cancelShare(for: url) }
         shareStatuses.removeAll()
@@ -96,24 +105,29 @@ final class PreviewOverlay {
         let dismissedPanel = panel
         panel = nil
         items.removeAll()
+        selection.clear()
         thumbnails.removeAll()
         Task { @MainActor in
             dismissedPanel?.orderOut(nil)
         }
     }
 
-    func hide() {
-        isPresented = false
-        panel?.orderOut(nil)
+    func hideForEditor() {
+        guard visibility == .shown else { return }
+        visibility = .hiddenForEditor
+        refreshPresentation()
+    }
+
+    func restoreAfterEditor() {
+        guard visibility == .hiddenForEditor else { return }
+        visibility = .shown
+        refreshPresentation()
     }
 
     func toggleVisibility() {
         guard !items.isEmpty else { return }
-        if isPresented { hide() }
-        else {
-            isPresented = true
-            refreshPresentation()
-        }
+        visibility = isPresented ? .hiddenByUser : .shown
+        refreshPresentation()
     }
 
     func refreshPresentation() {
@@ -144,9 +158,82 @@ final class PreviewOverlay {
         }
     }
 
+    var batchItems: [URL] { selection.batch(in: items) }
+
+    func clearSelection() { selection.clear() }
+
+    func select(_ url: URL, extending: Bool) {
+        if extending { selection.extend(to: url, in: items) }
+        else { selection.toggle(url) }
+    }
+
+    func copyBatch(paste: Bool) async {
+        let urls = batchItems
+        guard !urls.isEmpty, !isBatchRunning else { return }
+        isBatchRunning = true
+        defer { isBatchRunning = false }
+        let destination = DeckPasteApplicationTracker.shared
+        let events = SystemDeckPasteEvents()
+        let owner = SystemDeckPasteboardOwner(pasteboard: .general)
+        let count = owner.changeCount
+        let target = destination.target
+        if paste {
+            guard !events.secureInput else {
+                showBatchFailure("Secure Input is active.")
+                return
+            }
+            guard events.accessibilityGranted else {
+                showBatchFailure("Allow BetterShot in Privacy & Security → Accessibility.", accessibility: true)
+                return
+            }
+        }
+
+        do {
+            let items = try await Task.detached(priority: .userInitiated) {
+                try DeckBatchPasteboard.prepare(urls)
+            }.value
+            if paste {
+                guard let target else {
+                    showBatchFailure("Switch to the destination app and try again.")
+                    return
+                }
+                let result = await DeckAutoPasteController(destination: destination, events: events,
+                    clock: SystemDeckPasteClock(), pasteboard: owner).paste(items, to: target, expecting: count)
+                switch result {
+                case .pasted: break
+                case .secureInput: showBatchFailure("Secure Input is active.")
+                case .accessibilityRequired:
+                    showBatchFailure("Allow BetterShot in Privacy & Security → Accessibility.", accessibility: true)
+                case .interrupted: showBatchFailure("The destination or clipboard changed.")
+                }
+            } else if owner.write(items, expecting: count) == nil {
+                showBatchFailure("The clipboard changed or could not be written.")
+            }
+        } catch {
+            showBatchFailure("One or more captures could not be prepared.")
+        }
+    }
+
+    private func showBatchFailure(_ reason: String, accessibility: Bool = false) {
+        if accessibility {
+            let alert = NSAlert()
+            alert.messageText = "Paste requires Accessibility access"
+            alert.informativeText = reason
+            alert.addButton(withTitle: "Open Accessibility Settings")
+            alert.addButton(withTitle: "Cancel")
+            if alert.runModal() == .alertFirstButtonReturn,
+               let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+                NSWorkspace.shared.open(url)
+            }
+        } else {
+            ToastWindow.shared.show(isError: true, title: "Capture Deck", message: reason,
+                                    systemIcon: "exclamationmark.triangle", on: targetScreen)
+        }
+    }
+
     func saveAll() {
         var savedCount = 0
-        let snapshot = items
+        let snapshot = batchItems
         for url in snapshot where shareIDs[url] == nil {
             if Self.isVideo(url) {
                 save(url)
@@ -331,7 +418,7 @@ final class PreviewOverlay {
 
     private func startMouseTrackingIfNeeded() {
         stopMouseTracking()
-        guard AppPreferences.overlayFollowsMouse else { return }
+        guard isPresented, AppPreferences.overlayFollowsMouse else { return }
 
         mouseMovedGlobalMonitor = NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved) { [weak self] _ in
             Task { @MainActor in self?.handleMouseMoved() }
@@ -355,7 +442,7 @@ final class PreviewOverlay {
 
     private func handleMouseMoved() {
         let generation = panelGeneration
-        guard !items.isEmpty, AppPreferences.overlayFollowsMouse else { return }
+        guard isPresented, AppPreferences.overlayFollowsMouse else { return }
         guard let newScreen = ActiveDisplayResolver.activeScreen(preferPointer: true),
               newScreen != targetScreen else { return }
         guard panelGeneration == generation else { return }
@@ -470,14 +557,22 @@ final class PreviewOverlay {
               (Self.isVideo(url) || !AppPreferences.keepInDeckUntilSaved || !DeckStaging.isStaged(url)),
               shareStatuses[url] == nil else { return }
         dismissTasks[url] = Task { [weak self] in
-            var deadline = ContinuousClock.now.advanced(by: .seconds(delay))
+            var remaining = Duration.seconds(delay)
+            var lastTick = ContinuousClock.now
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(min(0.1, delay)))
                 guard !Task.isCancelled, let self, items.contains(url) else { return }
                 // Read live panel state: missing hover/focus-exit events cannot kill the timer.
+                let now = ContinuousClock.now
+                let elapsed = lastTick.duration(to: now)
+                lastTick = now
+                guard isPresented, !isBatchRunning else { continue }
                 if dismissalIsPaused(for: url) {
-                    deadline = .now.advanced(by: .seconds(delay))
-                } else if ContinuousClock.now >= deadline {
+                    remaining = .seconds(delay)
+                } else {
+                    remaining -= elapsed
+                }
+                if remaining <= .zero {
                     remove(url)
                     return
                 }
@@ -495,31 +590,56 @@ private final class PreviewDeckPanel: NSPanel {
 
 struct PreviewDeckView: View {
     let overlay: PreviewOverlay
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var visible = false
 
     private var pinnedLeft: Bool { overlay.position == .bottomLeft }
 
     var body: some View {
         VStack(alignment: pinnedLeft ? .leading : .trailing, spacing: 10) {
-            if overlay.items.count > 1 {
-                HStack(spacing: 6) {
-                    if overlay.hasStagedItems {
-                        deckButton("Save All") { overlay.saveAll() }
-                    }
-                    deckButton("Clear All") { overlay.clearAll() }
-                }
+            HStack(spacing: 4) {
+                let count = overlay.batchItems.count
+                deckButton("Copy (\(count))") { Task { await overlay.copyBatch(paste: false) } }
+                deckButton("Paste (\(count))") { Task { await overlay.copyBatch(paste: true) } }
+                deckButton("Save (\(count))") { overlay.saveAll() }
+                    .disabled(!overlay.hasStagedItems)
+                deckButton("Clear") { overlay.clearSelection() }
+                    .disabled(overlay.selection.ordered.isEmpty)
             }
-            ForEach(overlay.items, id: \.self) { url in
-                PreviewCardView(overlay: overlay, url: url, thumbnail: overlay.thumbnails[url])
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Capture Deck batch actions")
+            ViewThatFits(in: .vertical) {
+                cards.fixedSize(horizontal: false, vertical: true)
+                ScrollView {
+                    cards
+                }
+                .scrollIndicators(.hidden)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: pinnedLeft ? .bottomLeading : .bottomTrailing)
         .padding(pinnedLeft ? [.leading, .bottom] : [.trailing, .bottom], overlay.edgeMargin)
         .frame(width: overlay.panelSize.width, height: overlay.panelSize.height)
+        .onExitCommand { overlay.clearSelection() }
+        .opacity(visible || reduceMotion ? 1 : 0)
+        .scaleEffect(visible || reduceMotion ? 1 : 0.98, anchor: pinnedLeft ? .bottomLeading : .bottomTrailing)
+        .onAppear {
+            withAnimation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.86)) {
+                visible = true
+            }
+        }
         .background {
             if let url = overlay.toastURL {
                 TransferToast(status: overlay.transferStatus(for: url),
                     onCancel: { overlay.cancelShare(for: url) },
                     onRetry: { overlay.share(url) }, onDismiss: { overlay.toastURL = nil })
+            }
+        }
+    }
+
+    private var cards: some View {
+        VStack(spacing: 10) {
+            ForEach(overlay.items, id: \.self) { url in
+                PreviewCardView(overlay: overlay, url: url, thumbnail: overlay.thumbnails[url])
             }
         }
     }
@@ -592,7 +712,12 @@ struct PreviewCardView: View {
                         .clipped()
                         .contentShape(Rectangle())
                         .onTapGesture {
-                            openEditor()
+                            let flags = NSEvent.modifierFlags
+                            if flags.contains(.shift) || flags.contains(.command) {
+                                overlay.select(url, extending: flags.contains(.shift))
+                            } else {
+                                openEditor()
+                            }
                         }
                         .onDrag {
                             let retainedURL = DeckStaging.retain(url)
@@ -625,6 +750,23 @@ struct PreviewCardView: View {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .strokeBorder(Color.white.opacity(0.2), lineWidth: 0.5)
                 )
+                .overlay(alignment: .topLeading) {
+                    if let index = overlay.selection.ordered.firstIndex(of: url) {
+                        RoundedRectangle(cornerRadius: 12)
+                            .strokeBorder(.white, lineWidth: 2)
+                            .shadow(color: .black, radius: 2)
+                            .overlay(alignment: .top) {
+                                Text("\(index + 1)")
+                                    .font(.caption.bold().monospacedDigit())
+                                    .padding(5)
+                                    .background(.black, in: Circle())
+                                    .foregroundStyle(.white)
+                                    .padding(.top, 4)
+                            }
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
                 .shadow(color: .black.opacity(0.25), radius: 10, y: 4)
                 .onHover { hovering in
                     isHovered = hovering
@@ -663,6 +805,18 @@ struct PreviewCardView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(isVideo ? "Recording preview" : "Screenshot preview")
+        .accessibilityValue(overlay.selection.ordered.firstIndex(of: url).map { "Selected, position \($0 + 1)" } ?? "Not selected")
+        .accessibilityAction(named: Text(overlay.selection.ordered.contains(url) ? "Deselect" : "Select")) {
+            overlay.select(url, extending: false)
+        }
+        .accessibilityAction(named: Text("Extend selection to this capture")) {
+            overlay.select(url, extending: true)
+        }
+        .onKeyPress(.space) {
+            overlay.select(url, extending: NSEvent.modifierFlags.contains(.shift))
+            return .handled
+        }
+        .animation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.86), value: overlay.selection.ordered)
         .task(id: url) { await loadThumbnail() }
         .disabled(overlay.savingItems.contains(url))
         .allowsHitTesting(!overlay.savingItems.contains(url))

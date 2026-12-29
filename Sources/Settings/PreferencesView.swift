@@ -1401,7 +1401,14 @@ struct AboutTab: View {
             header
 
             SettingsGroup("Updates") {
-                SettingRow("Software update", caption: updateCaption) { updateControl }
+                if ForkUpdatePolicy.allowsUpstreamUpdates {
+                    SettingRow("Software update", caption: updateCaption) { updateControl }
+                } else {
+                    SettingRow("Software update", caption: "Upstream updates are disabled for this build.") {
+                        Text("Disabled")
+                            .foregroundStyle(.secondary)
+                    }
+                }
                 SettingsDivider()
                 SettingRow("Release notes", caption: "See what changed in each version.") {
                     Button("What’s New…") { ReleaseNotesWindowController.shared.show() }
@@ -1411,7 +1418,7 @@ struct AboutTab: View {
                     Button("Take the Tour…") { OnboardingWindowController.shared.show(replay: true) }
                 }
             } footer: {
-                Text("Update checks contact GitHub only. Your captures never leave this Mac unless you share them.")
+                Text("Your captures never leave this Mac unless you share them.")
             }
 
             SettingsGroup("Open Source") {
