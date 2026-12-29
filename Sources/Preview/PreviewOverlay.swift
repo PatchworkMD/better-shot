@@ -221,7 +221,7 @@ final class PreviewOverlay {
         // Selecting makes the deck key, like a clicked palette, so Esc clears
         // the selection without tab-focusing a card first. The panel never
         // activates the app, so this only affects BetterShot's own windows.
-        if let panel, !panel.isKey { panel.makeKey() }
+        if let panel, !panel.isKeyWindow { panel.makeKey() }
         if extending { selection.extend(to: url, in: items) }
         else { selection.toggle(url) }
     }
