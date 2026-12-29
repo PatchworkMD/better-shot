@@ -37,6 +37,7 @@ final class AppUpdater {
     private init() {}
 
     func checkForUpdatesQuietly() async {
+        guard ForkUpdatePolicy.allowsUpstreamUpdates else { return }
         let urlString = "https://api.github.com/repos/\(owner)/\(repo)/releases/latest"
         guard let url = URL(string: urlString) else { return }
 
@@ -75,6 +76,7 @@ final class AppUpdater {
     }
 
     func checkForUpdates() async {
+        guard ForkUpdatePolicy.allowsUpstreamUpdates else { return }
         state = .checking
 
         let urlString = "https://api.github.com/repos/\(owner)/\(repo)/releases/latest"
@@ -135,6 +137,7 @@ final class AppUpdater {
     }
 
     func downloadAndInstall(version: String, url: URL) async {
+        guard ForkUpdatePolicy.allowsUpstreamUpdates else { return }
         state = .downloading(progress: 0)
 
         let delegate = DownloadProgressDelegate { [weak self] progress in
@@ -179,6 +182,7 @@ final class AppUpdater {
     }
 
     func installUpdate(dmgPath: URL) async {
+        guard ForkUpdatePolicy.allowsUpstreamUpdates else { return }
         state = .installing
 
         do {
