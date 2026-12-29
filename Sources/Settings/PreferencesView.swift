@@ -879,6 +879,13 @@ struct CaptureSettingsTab: View {
         AgentToolkitSettings.Target(persistedValue: agentTarget) ?? .generic
     }
 
+    private var agentTargetSelection: Binding<AgentToolkitSettings.Target> {
+        Binding(
+            get: { AgentToolkitSettings.Target(persistedValue: agentTarget) ?? .generic },
+            set: { agentTarget = $0.rawValue }
+        )
+    }
+
     @AppStorage("bs_selfTimerDelay") private var selfTimerRaw: Int = 0
     @AppStorage("bs_overlayFollowsMouse") private var overlayFollowsMouse: Bool = true
     @AppStorage("bs_overlayPinnedDisplayID") private var overlayPinnedDisplayIDRaw: Int = 0
@@ -1021,9 +1028,9 @@ struct CaptureSettingsTab: View {
                 }
                 SettingsDivider()
                 SettingRow("Target profile", caption: "Preferred destination for compact captures.") {
-                    Picker("Target profile", selection: $agentTarget) {
-                        ForEach(AgentToolkitSettings.Target.allCases, id: \.rawValue) { target in
-                            Text(target.displayName).tag(target.rawValue)
+                    Picker("Target profile", selection: agentTargetSelection) {
+                        ForEach(AgentToolkitSettings.Target.allCases, id: \.self) { target in
+                            Text(target.displayName).tag(target)
                         }
                     }
                     .labelsHidden()
@@ -1056,6 +1063,11 @@ struct CaptureSettingsTab: View {
                 preselectPreviousRegion = true
             }
             Button("Cancel", role: .cancel) {}
+        }
+        .onAppear {
+            if agentTarget != agentTargetProfile.rawValue {
+                agentTarget = agentTargetProfile.rawValue
+            }
         }
     }
 }

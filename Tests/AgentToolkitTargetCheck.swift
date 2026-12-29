@@ -33,6 +33,10 @@ struct AgentToolkitTargetCheck {
         precondition(AgentToolkitSettings.Target(persistedValue: "Gemini") == .gemini)
         precondition(AgentToolkitSettings.Target(persistedValue: "Custom") == .custom)
 
+        // Legacy values normalize to canonical lowercase storage IDs on write-back.
+        precondition(AgentToolkitSettings.Target(persistedValue: "Generic LLM")?.rawValue == "generic")
+        precondition(AgentToolkitSettings.Target(persistedValue: "Claude")?.rawValue == "claude")
+
         // Unknown values stay nil so callers fall back to the default.
         precondition(AgentToolkitSettings.Target(persistedValue: "GPT") == nil)
         precondition(AgentToolkitSettings.Target(persistedValue: "") == nil)
