@@ -9,22 +9,18 @@
 </p>
 
 <p align="center">
-<a href="https://trendshift.io/repositories/18174?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-18174" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/18174/daily?language=Swift" alt="KartikLabhshetwar%2Fbetter-shot | Trendshift" width="250" height="55"/></a>
-</p>
-
-<p align="center">
-  <a href="https://github.com/KartikLabhshetwar/better-shot/releases/latest"><img src="https://img.shields.io/github/v/release/KartikLabhshetwar/better-shot?label=release" alt="Latest release"></a>
+  <a href="https://github.com/PatchworkMD/better-shot/releases/latest"><img src="https://img.shields.io/github/v/release/PatchworkMD/better-shot?label=release" alt="Latest release"></a>
   <img src="https://img.shields.io/badge/macOS-14.0+-black.svg" alt="macOS 14 or later">
-  <a href="https://github.com/KartikLabhshetwar/better-shot/actions/workflows/build.yml"><img src="https://github.com/KartikLabhshetwar/better-shot/actions/workflows/build.yml/badge.svg" alt="Build status"></a>
+  <a href="https://github.com/PatchworkMD/better-shot/actions/workflows/build.yml"><img src="https://github.com/PatchworkMD/better-shot/actions/workflows/build.yml/badge.svg" alt="Build status"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-BSD%203--Clause-green.svg" alt="BSD 3-Clause license"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/KartikLabhshetwar/better-shot/releases/latest">Download</a> ·
+  <a href="https://github.com/PatchworkMD/better-shot/releases/latest">Download</a> ·
   <a href="https://bettershot.site">Website</a> ·
   <a href="CHANGELOG.md">Changelog</a> ·
   <a href="CONTRIBUTING.md">Contribute</a> ·
-  <a href="https://github.com/KartikLabhshetwar/better-shot/issues">Report a bug</a>
+  <a href="https://github.com/PatchworkMD/better-shot/issues">Report a bug</a>
 </p>
 
 BetterShot is a free, open-source Mac app for screenshots, screen recordings,
@@ -39,7 +35,7 @@ brew install --cask bettershot
 ```
 
 Or download the Apple silicon or Intel `.dmg` from
-[Releases](https://github.com/KartikLabhshetwar/better-shot/releases/latest).
+[Releases](https://github.com/PatchworkMD/better-shot/releases/latest).
 
 Requires macOS 14 or later. Microphone narration needs macOS 15, and narration
 subtitles and teleprompter speech tracking need macOS 26.
@@ -137,7 +133,7 @@ Requires Xcode 26 and [XcodeGen](https://github.com/yonaskolb/XcodeGen).
 
 ```bash
 brew install xcodegen
-git clone https://github.com/KartikLabhshetwar/better-shot.git
+git clone https://github.com/PatchworkMD/better-shot.git
 cd better-shot
 make release
 open .build/Build/Products/Release/BetterShot.app
@@ -152,4 +148,3 @@ and [Code of Conduct](CODE_OF_CONDUCT.md) first.
 
 Built by [Kartik Labhshetwar](https://x.com/code_kartik) and
 [contributors](https://github.com/KartikLabhshetwar/better-shot/graphs/contributors).
-If BetterShot helps you, consider [supporting its development](https://www.buymeacoffee.com/code_kartik).

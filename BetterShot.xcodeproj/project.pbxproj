@@ -191,6 +191,7 @@
 		C5691D63FCE00852A86F8824 /* RecordingMotionSpring.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62D7B4E7C441E328018B7A02 /* RecordingMotionSpring.swift */; };
 		C5AA7B6D9774569859CABFF5 /* RecordingStudioModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5B3130EA7A7B0CA05DE3491 /* RecordingStudioModel.swift */; };
 		C7D570AB49763BC8452EEFA8 /* Recording3DInspector.swift in Sources */ = {isa = PBXBuildFile; fileRef = C96F75A7EB8769B15A71CCD1 /* Recording3DInspector.swift */; };
+		C9C995FD214F6DFB68E95D29 /* DeckAgentSavings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3AEF95E77944790594C41253 /* DeckAgentSavings.swift */; };
 		CAD3D607DBDB99077A4FB695 /* RecordingMotion.swift in Sources */ = {isa = PBXBuildFile; fileRef = 92E878939547822AC5792A1E /* RecordingMotion.swift */; };
 		CAEEB8EC9C94B13B9CF30982 /* RecordingZoomFocusPad.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D7E69E0EAA9CE007DACC8EE /* RecordingZoomFocusPad.swift */; };
 		CB051D2AF06CE92293F00B69 /* MediaGalleryActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8629959CD33DDE1BF29CABCF /* MediaGalleryActions.swift */; };
@@ -304,6 +305,7 @@
 		39D994447C528F4F0E8A2F11 /* AnnotationBackgroundRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnnotationBackgroundRenderer.swift; sourceTree = "<group>"; };
 		39E009F062BFEA7BC0DDE5C8 /* RecordingClipTimeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingClipTimeline.swift; sourceTree = "<group>"; };
 		3A5FFC877AB3AB6B64894072 /* TeleprompterOverlayPresenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TeleprompterOverlayPresenter.swift; sourceTree = "<group>"; };
+		3AEF95E77944790594C41253 /* DeckAgentSavings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeckAgentSavings.swift; sourceTree = "<group>"; };
 		3E1907B91A013BCA494AB08A /* ColorPickerOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ColorPickerOverlay.swift; sourceTree = "<group>"; };
 		410344F0A319E6A7189199E3 /* StrokePipeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StrokePipeline.swift; sourceTree = "<group>"; };
 		41B1FFF560349A356C312F34 /* FailureAlert.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FailureAlert.swift; sourceTree = "<group>"; };
@@ -559,6 +561,7 @@
 				55F4C549A66720FE7467D1E7 /* AgentOCRRecognizer.swift */,
 				624182F80C4A07E5B5B14AA7 /* AgentToolkitSettings.swift */,
 				1E76EAE983B02DE700265D53 /* AgentVideoTranscoder.swift */,
+				3AEF95E77944790594C41253 /* DeckAgentSavings.swift */,
 			);
 			path = AgentToolkit;
 			sourceTree = "<group>";
@@ -1016,6 +1019,7 @@
 				F5F0FA6599AB12F8B47278B0 /* ColorPickerOverlay.swift in Sources */,
 				A6D62B552A8AE5AD951AB3EC /* CountdownOverlay.swift in Sources */,
 				F1BD9BB54CFB037D8A39EDF0 /* CurvedArrow.swift in Sources */,
+				C9C995FD214F6DFB68E95D29 /* DeckAgentSavings.swift in Sources */,
 				508B9BD98A5F4A76EF81FD45 /* DeckAutoPasteController.swift in Sources */,
 				686286CD30954509973CA6B6 /* DeckBatchPasteboard.swift in Sources */,
 				D266ECF327AE7A2D9D83C30D /* DeckLayoutPlan.swift in Sources */,
