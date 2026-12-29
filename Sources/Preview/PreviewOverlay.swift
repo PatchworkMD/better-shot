@@ -9,7 +9,7 @@ final class PreviewOverlay {
 
     static let maxItems = 5
     private static let cardSpacing: CGFloat = 10
-    private static let batchBarHeight: CGFloat = 30
+    private static let batchBarHeight: CGFloat = 54
 
     private enum Visibility {
         case shown, hiddenByUser, hiddenForEditor
@@ -20,11 +20,22 @@ final class PreviewOverlay {
     private(set) var items: [URL] = []
     private(set) var selection = DeckSelection()
     private(set) var savingItems: Set<URL> = []
-    private(set) var thumbnails: [URL: NSImage] = [:]
+    /// Deck thumbnails keyed by URL and the card size they were decoded for,
+    /// so a settings change re-renders instead of serving a stale scale.
+    private var thumbnailCache: [ThumbnailKey: NSImage] = [:]
+    private struct ThumbnailKey: Hashable {
+        let url: URL
+        let maxEdge: CGFloat
+    }
     private var failedSaves: Set<URL> = []
     private var panel: NSPanel?
     private var focusedActions: Set<URL> = []
     private var dismissTasks: [URL: Task<Void, Never>] = [:]
+    private var dismissDeadlines: [URL: ContinuousClock.Instant] = [:]
+    private var dismissRemaining: [URL: Duration] = [:]
+    private var dismissDurations: [URL: Duration] = [:]
+    private var mouseInsidePanel = false
+    private var pendingDisplayUpdate: Task<Void, Never>?
     private var targetScreen: NSScreen?
     private(set) var shareStatuses: [URL: TransferStatus] = [:]
     private var shareIDs: [URL: UUID] = [:]
@@ -54,10 +65,23 @@ final class PreviewOverlay {
 
     private init() {}
 
+    /// The long edge a card at the current size decodes for, with retina headroom.
+    var thumbnailMaxEdge: CGFloat {
+        max(cardSize.thumbnailSize.width, cardSize.thumbnailSize.height) * 2
+    }
+
+    func thumbnail(for url: URL) -> NSImage? {
+        thumbnailCache[ThumbnailKey(url: url, maxEdge: thumbnailMaxEdge)]
+    }
+
+    func storeThumbnail(_ image: NSImage, for url: URL) {
+        thumbnailCache[ThumbnailKey(url: url, maxEdge: thumbnailMaxEdge)] = image
+    }
+
     func show(url: URL, on screen: NSScreen? = nil, automaticallyDismiss: Bool = true, thumbnail: NSImage? = nil) {
         refreshSettings()
         cancelScheduledDismiss(for: url)
-        if let thumbnail { thumbnails[url] = thumbnail }
+        if let thumbnail { storeThumbnail(thumbnail, for: url) }
         items.removeAll { $0 == url }
         items.append(url)
         while items.count > Self.maxItems {
@@ -70,7 +94,6 @@ final class PreviewOverlay {
         refreshPresentation()
 
         if automaticallyDismiss { scheduleDismiss(for: url) }
-        startMouseTrackingIfNeeded()
     }
 
     func remove(_ url: URL) {
@@ -82,7 +105,7 @@ final class PreviewOverlay {
         cancelScheduledDismiss(for: url)
         items.removeAll { $0 == url }
         selection.prune(to: items)
-        thumbnails.removeValue(forKey: url)
+        thumbnailCache = thumbnailCache.filter { $0.key.url != url }
         if items.isEmpty {
             dismiss()
         } else {
@@ -99,6 +122,9 @@ final class PreviewOverlay {
         toastURL = nil
         dismissTasks.values.forEach { $0.cancel() }
         dismissTasks.removeAll()
+        dismissDeadlines.removeAll()
+        dismissRemaining.removeAll()
+        dismissDurations.removeAll()
         focusedActions.removeAll()
 
         stopMouseTracking()
@@ -106,7 +132,7 @@ final class PreviewOverlay {
         panel = nil
         items.removeAll()
         selection.clear()
-        thumbnails.removeAll()
+        thumbnailCache.removeAll()
         Task { @MainActor in
             dismissedPanel?.orderOut(nil)
         }
@@ -135,12 +161,17 @@ final class PreviewOverlay {
         if !shouldShow || panel?.screen != (targetScreen ?? ActiveDisplayResolver.screenForScreenshotCapture()) {
             teardownPanel()
         }
-        guard isPresented, !items.isEmpty else { return }
+        guard isPresented, !items.isEmpty else {
+            refreshDismissalDeadlines()
+            return
+        }
         // Create on the final display to preserve hit testing across mixed DPI screens.
         if panel == nil { createPanel() }
         positionPanel()
         panel?.orderFrontRegardless()
         startMouseTrackingIfNeeded()
+        updatePointerPresence()
+        refreshDismissalDeadlines()
     }
 
     func clearAll() {
@@ -167,11 +198,70 @@ final class PreviewOverlay {
         else { selection.toggle(url) }
     }
 
+    func copyForLLM() async {
+        let urls = batchItems
+        guard !urls.isEmpty, !isBatchRunning else { return }
+        isBatchRunning = true
+        refreshDismissalDeadlines()
+        defer {
+            isBatchRunning = false
+            refreshDismissalDeadlines()
+        }
+        let defaults = UserDefaults.standard
+        let edge = (defaults.object(forKey: AgentToolkitSettings.longEdgeKey) as? Int) ?? AgentToolkitSettings.defaultLongEdge
+        let includeOCR = defaults.object(forKey: AgentToolkitSettings.includeOCRKey) as? Bool ?? true
+        let metadata = defaults.bool(forKey: AgentToolkitSettings.includeMetadataKey)
+        let target = defaults.string(forKey: AgentToolkitSettings.targetKey)
+            .flatMap(AgentToolkitSettings.Target.init(rawValue:)) ?? .generic
+        let board = NSPasteboard.general
+        let count = board.changeCount
+        do {
+            var items: [AgentCaptureBatch.Item] = []
+            let images = urls.filter { !Self.isVideo($0) }
+            if !images.isEmpty {
+                let captures = try await AgentCaptureBatch.prepare(images, longEdge: edge > 0 ? edge : nil,
+                                                                   includeOCR: includeOCR, target: target)
+                items = captures.map(AgentCaptureBatch.Item.capture)
+            }
+            for url in urls where Self.isVideo(url) {
+                items.append(.recording(try await compactRecording(for: url)))
+            }
+            guard AgentCaptureBatch.write(items, metadata: metadata, to: board, expecting: count) else {
+                showBatchFailure("The clipboard changed or could not be written.")
+                return
+            }
+        } catch {
+            showBatchFailure("One or more captures could not be prepared.")
+        }
+    }
+
+    /// Resolves the same deliverable Save would use, then writes a compact
+    /// MP4 derivative into the Agent Toolkit's own folder. The master, its
+    /// session package, and any Studio export are never modified.
+    private func compactRecording(for url: URL) async throws -> AgentCaptureBatch.Recording {
+        let deliverable = try await RecordingDeliverable.resolve(for: url)
+        // Duplicate-frame skipping is only safe when no compositor document
+        // can hide a cursor, zoom, subtitle, or camera change between frames
+        // that repeat pixel for pixel.
+        let session = RecordingDeliverable.session(for: url)
+        let untouchedMaster = session == nil || session?.effectiveEditDocument() == nil
+        let destination = AgentDerivativeStore.videoDestination(forMaster: deliverable)
+        let result = try await AgentVideoTranscoder.transcode(
+            deliverable, in: destination.deletingLastPathComponent(), destination: destination,
+            allowsDuplicateSkipping: untouchedMaster)
+        return AgentCaptureBatch.Recording(url: result.url, originalBytes: result.originalBytes,
+                                           compactBytes: result.compactBytes, codec: result.codec)
+    }
+
     func copyBatch(paste: Bool) async {
         let urls = batchItems
         guard !urls.isEmpty, !isBatchRunning else { return }
         isBatchRunning = true
-        defer { isBatchRunning = false }
+        refreshDismissalDeadlines()
+        defer {
+            isBatchRunning = false
+            refreshDismissalDeadlines()
+        }
         let destination = DeckPasteApplicationTracker.shared
         let events = SystemDeckPasteEvents()
         let owner = SystemDeckPasteboardOwner(pasteboard: .general)
@@ -234,12 +324,14 @@ final class PreviewOverlay {
     func saveAll() {
         var savedCount = 0
         let snapshot = batchItems
-        for url in snapshot where shareIDs[url] == nil {
-            if Self.isVideo(url) {
-                save(url)
-            } else if saveScreenshot(url) {
-                savedCount += 1
-                remove(url)
+        HistoryStore.shared.batchManifestUpdates {
+            for url in snapshot where shareIDs[url] == nil {
+                if Self.isVideo(url) {
+                    save(url)
+                } else if saveScreenshot(url) {
+                    savedCount += 1
+                    remove(url)
+                }
             }
         }
         showSavedToast(count: savedCount)
@@ -319,6 +411,9 @@ final class PreviewOverlay {
 
     func cancelScheduledDismiss(for url: URL) {
         dismissTasks.removeValue(forKey: url)?.cancel()
+        dismissDeadlines.removeValue(forKey: url)
+        dismissRemaining.removeValue(forKey: url)
+        dismissDurations.removeValue(forKey: url)
     }
 
     func refreshSettings() {
@@ -417,38 +512,50 @@ final class PreviewOverlay {
     }
 
     private func startMouseTrackingIfNeeded() {
-        stopMouseTracking()
-        guard isPresented, AppPreferences.overlayFollowsMouse else { return }
-
+        guard isPresented, mouseMovedLocalMonitor == nil else { return }
         mouseMovedGlobalMonitor = NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved) { [weak self] _ in
-            Task { @MainActor in self?.handleMouseMoved() }
+            MainActor.assumeIsolated { self?.handleMouseMoved() }
         }
         mouseMovedLocalMonitor = NSEvent.addLocalMonitorForEvents(matching: .mouseMoved) { [weak self] event in
-            Task { @MainActor in self?.handleMouseMoved() }
+            MainActor.assumeIsolated { self?.handleMouseMoved() }
             return event
         }
     }
 
     private func stopMouseTracking() {
-        if let monitor = mouseMovedGlobalMonitor {
-            NSEvent.removeMonitor(monitor)
-            mouseMovedGlobalMonitor = nil
-        }
-        if let monitor = mouseMovedLocalMonitor {
-            NSEvent.removeMonitor(monitor)
-            mouseMovedLocalMonitor = nil
-        }
+        if let monitor = mouseMovedGlobalMonitor { NSEvent.removeMonitor(monitor) }
+        if let monitor = mouseMovedLocalMonitor { NSEvent.removeMonitor(monitor) }
+        mouseMovedGlobalMonitor = nil
+        mouseMovedLocalMonitor = nil
+        pendingDisplayUpdate?.cancel()
+        pendingDisplayUpdate = nil
+        mouseInsidePanel = false
+    }
+
+    private func updatePointerPresence() {
+        let inside = panel?.frame.contains(NSEvent.mouseLocation) == true
+        guard inside != mouseInsidePanel else { return }
+        mouseInsidePanel = inside
+        refreshDismissalDeadlines()
     }
 
     private func handleMouseMoved() {
-        let generation = panelGeneration
-        guard isPresented, AppPreferences.overlayFollowsMouse else { return }
-        guard let newScreen = ActiveDisplayResolver.activeScreen(preferPointer: true),
-              newScreen != targetScreen else { return }
-        guard panelGeneration == generation else { return }
+        guard isPresented else { return }
+        updatePointerPresence()
+        guard AppPreferences.overlayFollowsMouse, pendingDisplayUpdate == nil,
+              let screen = ActiveDisplayResolver.activeScreen(preferPointer: true),
+              screen != targetScreen else { return }
 
-        targetScreen = newScreen
-        refreshPresentation()
+        pendingDisplayUpdate = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
+            guard let self else { return }
+            pendingDisplayUpdate = nil
+            guard isPresented, AppPreferences.overlayFollowsMouse,
+                  let current = ActiveDisplayResolver.activeScreen(preferPointer: true),
+                  current != targetScreen else { return }
+            targetScreen = current
+            refreshPresentation()
+        }
     }
 
     // MARK: - Panel Setup
@@ -541,12 +648,36 @@ final class PreviewOverlay {
     func setActionFocused(_ focused: Bool, for url: URL) {
         if focused { focusedActions.insert(url) }
         else { focusedActions.remove(url) }
+        updateDismissalDeadline(for: url)
     }
 
-    private func dismissalIsPaused(for url: URL) -> Bool {
-        guard let panel, panel.isVisible else { return false }
-        return panel.frame.contains(NSEvent.mouseLocation)
-            || (panel.isKeyWindow && focusedActions.contains(url))
+    private func refreshDismissalDeadlines() {
+        for url in items { updateDismissalDeadline(for: url) }
+    }
+
+    private func updateDismissalDeadline(for url: URL) {
+        guard let delay = dismissDurations[url] else { return }
+        // Matches the behavior of the poll this replaced: a hidden deck or a
+        // running batch freezes the countdown, while hover and action focus
+        // restart it at the full delay. Pausing is event-driven, so an idle
+        // hidden deck schedules no wakeups at all.
+        let frozen = !isPresented || isBatchRunning
+        let restarts = !frozen && (mouseInsidePanel || focusedActions.contains(url))
+        if frozen || restarts {
+            if let deadline = dismissDeadlines.removeValue(forKey: url) {
+                dismissRemaining[url] = restarts ? delay : max(.zero, ContinuousClock.now.duration(to: deadline))
+                dismissTasks.removeValue(forKey: url)?.cancel()
+            }
+            return
+        }
+        guard dismissDeadlines[url] == nil else { return }
+        let deadline = ContinuousClock.now.advanced(by: dismissRemaining[url] ?? delay)
+        dismissDeadlines[url] = deadline
+        dismissTasks[url] = Task { [weak self] in
+            do { try await ContinuousClock().sleep(until: deadline) } catch { return }
+            guard !Task.isCancelled, let self, dismissDeadlines[url] == deadline else { return }
+            remove(url)
+        }
     }
 
     func scheduleDismiss(for url: URL) {
@@ -556,29 +687,11 @@ final class PreviewOverlay {
         guard AppPreferences.overlayDismisses(after: delay),
               (Self.isVideo(url) || !AppPreferences.keepInDeckUntilSaved || !DeckStaging.isStaged(url)),
               shareStatuses[url] == nil else { return }
-        dismissTasks[url] = Task { [weak self] in
-            var remaining = Duration.seconds(delay)
-            var lastTick = ContinuousClock.now
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(min(0.1, delay)))
-                guard !Task.isCancelled, let self, items.contains(url) else { return }
-                // Read live panel state: missing hover/focus-exit events cannot kill the timer.
-                let now = ContinuousClock.now
-                let elapsed = lastTick.duration(to: now)
-                lastTick = now
-                guard isPresented, !isBatchRunning else { continue }
-                if dismissalIsPaused(for: url) {
-                    remaining = .seconds(delay)
-                } else {
-                    remaining -= elapsed
-                }
-                if remaining <= .zero {
-                    remove(url)
-                    return
-                }
-            }
-        }
+        dismissRemaining[url] = .seconds(delay)
+        dismissDurations[url] = .seconds(delay)
+        updateDismissalDeadline(for: url)
     }
+
 }
 
 private final class PreviewDeckPanel: NSPanel {
@@ -591,12 +704,23 @@ private final class PreviewDeckPanel: NSPanel {
 struct PreviewDeckView: View {
     let overlay: PreviewOverlay
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(AgentToolkitSettings.enabledKey) private var agentEnabled = false
     @State private var visible = false
 
     private var pinnedLeft: Bool { overlay.position == .bottomLeft }
 
     var body: some View {
         VStack(alignment: pinnedLeft ? .leading : .trailing, spacing: 10) {
+            HStack {
+                if agentEnabled {
+                    deckButton("Copy for LLM") { Task { await overlay.copyForLLM() } }
+                }
+                Toggle("Agent", isOn: $agentEnabled)
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+                    .font(.caption)
+                    .accessibilityLabel("Agent Mode")
+            }
             HStack(spacing: 4) {
                 let count = overlay.batchItems.count
                 deckButton("Copy (\(count))") { Task { await overlay.copyBatch(paste: false) } }
@@ -639,7 +763,7 @@ struct PreviewDeckView: View {
     private var cards: some View {
         VStack(spacing: 10) {
             ForEach(overlay.items, id: \.self) { url in
-                PreviewCardView(overlay: overlay, url: url, thumbnail: overlay.thumbnails[url])
+                PreviewCardView(overlay: overlay, url: url, thumbnail: overlay.thumbnail(for: url))
             }
         }
     }
@@ -817,7 +941,9 @@ struct PreviewCardView: View {
             return .handled
         }
         .animation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.86), value: overlay.selection.ordered)
-        .task(id: url) { await loadThumbnail() }
+        // Keyed by URL and the current card size, so a Settings change re-decodes
+        // instead of serving the stale scale from the cache.
+        .task(id: "\(url.path)#\(overlay.thumbnailMaxEdge)") { await loadThumbnail() }
         .disabled(overlay.savingItems.contains(url))
         .allowsHitTesting(!overlay.savingItems.contains(url))
         .overlay {
@@ -835,7 +961,8 @@ struct PreviewCardView: View {
     }
 
     private func loadThumbnail() async {
-        guard thumbnail == nil else {
+        if let cached = overlay.thumbnail(for: url) {
+            thumbnail = cached
             isLoadingThumbnail = false
             return
         }
@@ -847,13 +974,14 @@ struct PreviewCardView: View {
             url: url,
             kind: PreviewOverlay.isVideo(url) ? .recording : .screenshot
         )
-        let sampleSize = max(cardSize.width, cardSize.height) * 2 // retina headroom at the current card size
+        let sampleSize = overlay.thumbnailMaxEdge // retina headroom at the current card size
         isLoadingThumbnail = true
         let task = Task.detached(priority: .userInitiated) {
             HistoryStore.decodeThumbnail(source, maxSize: sampleSize)
         }
         let image = await task.value
         guard !Task.isCancelled else { return }
+        if let image { overlay.storeThumbnail(image, for: url) }
         thumbnail = image
         isLoadingThumbnail = false
     }
