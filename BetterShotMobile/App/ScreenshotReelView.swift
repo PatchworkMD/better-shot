@@ -38,7 +38,7 @@ struct ScreenshotReelView: View {
                 Task { await refreshSavings() }
             }
             .task { await store.loadLatest() }
-            .task(id: store.orderedSelection) { await refreshSavings() }
+            .task(id: store.orderedSelection) { await refreshSavingsForSelection() }
             .sheet(item: $studioSubject) { screenshot in
                 MarkupStudioView(screenshot: screenshot) {
                     Task { await store.refresh() }
@@ -143,6 +143,7 @@ struct ScreenshotReelView: View {
                 MobileAgentPreferences.storeTarget(newValue)
                 prepared = nil
                 preparedKey = nil
+                Task { await refreshSavings() }
             }
             Spacer()
             Button {
@@ -348,32 +349,65 @@ struct ScreenshotReelView: View {
         return items
     }
 
+    /// Snapshots the current selection, target, and live preferences so every
+    /// async result can be checked against the state it was built for.
+    private func selectionKey() -> BatchCacheKey {
+        BatchCacheKey(selection: store.orderedSelection, target: target,
+                      options: MobileAgentPreferences.ExportOptions.live())
+    }
+
+    private func isCurrent(_ key: BatchCacheKey) -> Bool {
+        key == selectionKey()
+    }
+
+    /// `.task(id:)` cancels this pass whenever the selection changes, so the
+    /// short debounce coalesces rapid multi-select taps into one settled export.
+    private func refreshSavingsForSelection() async {
+        guard !Task.isCancelled else { return }
+        do {
+            try await Task.sleep(for: .milliseconds(200))
+        } catch {
+            return
+        }
+        guard !Task.isCancelled else { return }
+        await refreshSavings()
+    }
+
     /// Prepares (or reuses) the compact batch for the current selection,
     /// with every live preference applied. Redaction failures propagate:
-    /// the batch is never built unredacted.
+    /// the batch is never built unredacted. Stale runs throw cancellation
+    /// before committing cache state.
     private func currentBatch() async throws -> MobileBatchExporter.ExportedBatch? {
+        try Task.checkCancellation()
         let options = MobileAgentPreferences.ExportOptions.live()
         let key = BatchCacheKey(selection: store.orderedSelection, target: target, options: options)
         if let prepared, preparedKey == key {
             return prepared
         }
-        guard !store.orderedSelection.isEmpty else { return nil }
-        let inputs = await selectedInputs(options: options)
-        guard let batch = try await MobileBatchExporter.export(inputs, target: key.target, options: options) else { return nil }
+        guard !key.selection.isEmpty else { return nil }
+        let inputs = try await selectedInputs(options: options)
+        try Task.checkCancellation()
+        let exported = try await MobileBatchExporter.export(inputs, target: key.target, options: options)
+        guard isCurrent(key) else { throw CancellationError() }
+        guard let batch = exported else { return nil }
         prepared = batch
         preparedKey = key
         return batch
     }
 
-    private func selectedInputs(options: MobileAgentPreferences.ExportOptions) async -> [MobileBatchExporter.Input] {
+    private func selectedInputs(options: MobileAgentPreferences.ExportOptions) async throws -> [MobileBatchExporter.Input] {
+        try Task.checkCancellation()
         var inputs: [MobileBatchExporter.Input] = []
         for screenshot in store.selected {
-            guard let data = await store.imageData(for: screenshot),
-                  let image = UIImage(data: data) else { continue }
+            try Task.checkCancellation()
+            guard let data = await store.imageData(for: screenshot) else { continue }
+            try Task.checkCancellation()
+            guard let image = UIImage(data: data) else { continue }
             inputs.append(MobileBatchExporter.Input(
                 id: screenshot.id, image: image, originalBytes: data.count,
                 pins: [], redact: options.autoRedact, includeOCR: options.includeOCR))
         }
+        try Task.checkCancellation()
         return inputs
     }
 
@@ -381,81 +415,130 @@ struct ScreenshotReelView: View {
     private static let redactionNotice = "Auto-redaction failed; nothing was exported"
 
     private func refreshSavings() async {
-        guard !store.orderedSelection.isEmpty else {
+        guard !Task.isCancelled else { return }
+        let key = selectionKey()
+        guard !key.selection.isEmpty else {
             savings = nil
+            preparing = false
             return
         }
         preparing = true
-        defer { preparing = false }
-        do {
-            if let batch = try await currentBatch() {
-                savings = DeckAgentSavings(
-                    urls: store.orderedSelection.map { URL(fileURLWithPath: $0) },
-                    originalBytes: batch.originalBytes,
-                    compactBytes: batch.compactBytes)
-            } else {
-                savings = nil
+        defer {
+            if isCurrent(key) {
+                preparing = false
             }
+        }
+        do {
+            guard let batch = try await currentBatch() else {
+                guard isCurrent(key) else { return }
+                savings = nil
+                return
+            }
+            guard isCurrent(key) else { return }
+            savings = DeckAgentSavings(
+                urls: key.selection.map { URL(fileURLWithPath: $0) },
+                originalBytes: batch.originalBytes,
+                compactBytes: batch.compactBytes)
+        } catch is CancellationError {
+            return
         } catch is MobileSmartRedactor.RedactionError {
+            guard isCurrent(key) else { return }
             savings = nil
             notice = Self.redactionNotice
         } catch {
+            guard isCurrent(key) else { return }
             savings = nil
         }
     }
 
     private func copyBundle() async {
+        let key = selectionKey()
         preparing = true
-        defer { preparing = false }
+        defer {
+            if isCurrent(key) {
+                preparing = false
+            }
+        }
         do {
             guard let batch = try await currentBatch() else {
+                guard isCurrent(key) else { return }
                 notice = "Copy needs a selection"
                 return
             }
+            guard isCurrent(key) else { return }
             let written = AgentCaptureBatch.write(batch.pasteItems, metadata: includeMetadata)
             notice = written ? "AI bundle copied" : "Copy failed"
+        } catch is CancellationError {
+            return
         } catch is MobileSmartRedactor.RedactionError {
+            guard isCurrent(key) else { return }
             notice = Self.redactionNotice
         } catch {
+            guard isCurrent(key) else { return }
             notice = "Copy failed"
         }
     }
 
     private func presentShare(proofCard: Bool = false) async {
+        let key = selectionKey()
         preparing = true
-        defer { preparing = false }
+        defer {
+            if isCurrent(key) {
+                preparing = false
+            }
+        }
         do {
             if proofCard {
-                let options = MobileAgentPreferences.ExportOptions.live()
-                sharedItems = try await ProofCardRenderer.shareItems(for: selectedInputs(options: options),
-                                                                     target: target, options: options)
+                let options = key.options
+                let inputs = try await selectedInputs(options: options)
+                let items = try await ProofCardRenderer.shareItems(for: inputs,
+                                                                   target: key.target, options: options)
+                guard isCurrent(key) else { return }
+                sharedItems = items
             } else {
                 guard let batch = try await currentBatch() else {
+                    guard isCurrent(key) else { return }
                     notice = "Share needs a selection"
                     return
                 }
+                guard isCurrent(key) else { return }
                 sharedItems = shareItems(for: batch)
             }
             sharePresented = true
+        } catch is CancellationError {
+            return
         } catch is MobileSmartRedactor.RedactionError {
+            guard isCurrent(key) else { return }
             notice = Self.redactionNotice
         } catch {
+            guard isCurrent(key) else { return }
             notice = proofCard ? "Proof Card failed" : "Share failed"
         }
     }
 
     private func presentDeckSend() async {
+        let key = selectionKey()
         preparing = true
-        defer { preparing = false }
+        defer {
+            if isCurrent(key) {
+                preparing = false
+            }
+        }
         do {
             guard let batch = try await currentBatch() else {
+                guard isCurrent(key) else { return }
                 notice = "Send needs a selection"
                 return
             }
+            guard isCurrent(key) else { return }
             deckSubject = batch
+        } catch is CancellationError {
+            return
         } catch is MobileSmartRedactor.RedactionError {
+            guard isCurrent(key) else { return }
             notice = Self.redactionNotice
         } catch {
+            guard isCurrent(key) else { return }
             notice = "Send failed"
         }
     }

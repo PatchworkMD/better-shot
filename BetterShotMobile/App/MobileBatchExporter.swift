@@ -47,6 +47,7 @@ enum MobileBatchExporter {
     static func export(_ inputs: [Input], target: AgentToolkitSettings.Target,
                        options: MobileAgentPreferences.ExportOptions,
                        tileTallCaptures: Bool = true) async throws -> ExportedBatch? {
+        try Task.checkCancellation()
         guard !inputs.isEmpty else { return nil }
         let longEdge = options.longEdge
 
@@ -58,19 +59,17 @@ enum MobileBatchExporter {
         var totalCompact = 0
 
         for (index, input) in inputs.enumerated() {
+            try Task.checkCancellation()
             let tag = String(format: "cap-%02d", index + 1)
+
+            // Bake any non-upright orientation once so redaction boxes,
+            // detail crops, and the raw encoder all see the same displayed
+            // pixel grid.
+            var working = Self.normalized(input.image)
 
             // Auto-redaction runs on the raw pixels before any lossy step,
             // and fails closed: a detection failure stops the export.
-            var working = input.image
             if input.redact {
-                if working.imageOrientation != .up {
-                    let format = UIGraphicsImageRendererFormat()
-                    format.scale = working.scale
-                    working = UIGraphicsImageRenderer(size: working.size, format: format).image { _ in
-                        input.image.draw(at: .zero)
-                    }
-                }
                 guard let cgImage = working.cgImage else {
                     throw MobileSmartRedactor.RedactionError.detectionFailed
                 }
@@ -82,8 +81,9 @@ enum MobileBatchExporter {
                 }
             }
 
-            guard let sourceData = working.jpegData(compressionQuality: 0.95) ?? working.pngData(),
-                  let result = try? AgentImageEncoder.encode(sourceData, longEdge: longEdge, target: target,
+            try Task.checkCancellation()
+            guard let sourceImage = working.cgImage,
+                  let result = try? AgentImageEncoder.encode(sourceImage, longEdge: longEdge, target: target,
                                                               tileTallCaptures: tileTallCaptures),
                   let firstTile = result.parts.first else { continue }
 
@@ -110,8 +110,8 @@ enum MobileBatchExporter {
             for pin in input.pins {
                 guard let insetRect = pin.insetRect,
                       let crop = Self.crop(working, to: insetRect),
-                      let cropData = crop.jpegData(compressionQuality: 0.95) ?? crop.pngData(),
-                      let cropResult = try? AgentImageEncoder.encode(cropData, longEdge: nil, target: target),
+                      let cropImage = crop.cgImage,
+                      let cropResult = try? AgentImageEncoder.encode(cropImage, longEdge: nil, target: target),
                       let cropPart = cropResult.parts.first else { continue }
                 let insetFile = String(format: "%@-inset-%02d.%@",
                                         tag, pin.n, Self.fileExtension(for: cropPart.type))
@@ -186,6 +186,17 @@ enum MobileBatchExporter {
 }
 
 extension MobileBatchExporter {
+    /// Bakes a non-upright orientation into upright pixels once, matching
+    /// the displayed grid that redaction and inset coordinates use.
+    nonisolated private static func normalized(_ image: UIImage) -> UIImage {
+        guard image.imageOrientation != .up else { return image }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = image.scale
+        return UIGraphicsImageRenderer(size: image.size, format: format).image { _ in
+            image.draw(at: .zero)
+        }
+    }
+
     /// Draws solid boxes over every secret before the first lossy encode.
     /// Solid coverage instead of blur: a blur can bleed recognizable edges
     /// of short strings, and redaction must never leak.

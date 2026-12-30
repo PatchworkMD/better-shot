@@ -48,27 +48,30 @@ enum MobileSmartRedactor {
 
     /// Credential patterns. Redaction is deliberately broad: covering a false
     /// positive costs one covered line, missing a secret costs the leak.
-    /// Regexes are compiled per call so no shared mutable state exists.
-    nonisolated private static var patternSources: [(Kind, String)] {
-        [
-            (.apiKey, "sk-(?:proj-)?[A-Za-z0-9_-]{12,}"),
-            (.apiKey, "AKIA[0-9A-Z]{16}"),
-            (.apiKey, "AIza[0-9A-Za-z_-]{20,}"),
-            (.token, "gh[pousr]_[A-Za-z0-9]{16,}"),
-            (.token, "xox[baprs]-[A-Za-z0-9-]{8,}"),
-            (.token, "eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}"),
-            (.email, "[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}"),
-            (.phone, "(?:\\+\\d{1,3}[ .-]?)?(?:\\(\\d{2,4}\\)|\\d{2,4})[ .-]\\d{3,4}[ .-]\\d{4}"),
-        ]
+    nonisolated private static let patternSources: [(Kind, String)] = [
+        (.apiKey, "sk-(?:proj-)?[A-Za-z0-9_-]{12,}"),
+        (.apiKey, "AKIA[0-9A-Z]{16}"),
+        (.apiKey, "AIza[0-9A-Za-z_-]{20,}"),
+        (.token, "gh[pousr]_[A-Za-z0-9]{16,}"),
+        (.token, "xox[baprs]-[A-Za-z0-9-]{8,}"),
+        (.token, "eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}"),
+        (.email, "[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}"),
+        (.phone, "(?:\\+\\d{1,3}[ .-]?)?(?:\\(\\d{2,4}\\)|\\d{2,4})[ .-]\\d{3,4}[ .-]\\d{4}"),
+    ]
+
+    /// Immutable compiled regex table. `NSRegularExpression` is documented
+    /// safe for concurrent matching and carries no mutable shared state, so
+    /// the table is built once instead of recompiled for every line.
+    nonisolated private struct CompiledPattern: @unchecked Sendable {
+        let kind: Kind
+        let regex: NSRegularExpression
     }
 
-    nonisolated private static func compiledPatterns() -> [(Kind, NSRegularExpression)] {
-        patternSources.map { kind, pattern in
-            guard let regex = try? NSRegularExpression(pattern: pattern) else {
-                preconditionFailure("Invalid redaction pattern for \(kind.rawValue)")
-            }
-            return (kind, regex)
+    nonisolated private static let compiledPatterns: [CompiledPattern] = patternSources.map { kind, pattern in
+        guard let regex = try? NSRegularExpression(pattern: pattern) else {
+            preconditionFailure("Invalid redaction pattern for \(kind.rawValue)")
         }
+        return CompiledPattern(kind: kind, regex: regex)
     }
 
     /// All secret matches in one line of text.
@@ -76,10 +79,10 @@ enum MobileSmartRedactor {
         guard !text.isEmpty else { return [] }
         let range = NSRange(text.startIndex..., in: text)
         var found: [(Kind, Range<String.Index>)] = []
-        for (kind, regex) in compiledPatterns() {
-            for match in regex.matches(in: text, range: range) where match.range.length > 0 {
+        for entry in compiledPatterns {
+            for match in entry.regex.matches(in: text, range: range) where match.range.length > 0 {
                 if let swiftRange = Range(match.range, in: text) {
-                    found.append((kind, swiftRange))
+                    found.append((entry.kind, swiftRange))
                 }
             }
         }
