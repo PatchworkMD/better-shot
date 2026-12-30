@@ -41,6 +41,6 @@ scripts/
 !/scripts/check-sf-symbols.py
 !/scripts/check-bettershot-mobile.py
 
-# Claude Code local worktrees (shared CLAUDE.md is tracked)
+# Local coding-agent worktrees (shared CLAUDE.md is tracked)
 .claude/worktrees/
 .build-release/
