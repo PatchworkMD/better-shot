@@ -40,14 +40,14 @@ final class DeckDiscovery: ObservableObject {
                 guard case let .service(name, _, _, _) = result.endpoint else { return nil }
                 return Deck(id: name, name: name, endpoint: result.endpoint)
             }
-            Task { @MainActor in
+            Task { @MainActor [weak self] in
                 self?.decks = found
             }
         }
         browser.stateUpdateHandler = { [weak self] state in
             let ready: Bool
             if case .ready = state { ready = true } else { ready = false }
-            Task { @MainActor in
+            Task { @MainActor [weak self] in
                 self?.browsing = ready
             }
         }
@@ -296,7 +296,7 @@ enum MacDeckSender {
 
     /// Parses a status line plus headers: status code, Content-Length, and
     /// chunked transfer encoding.
-    static func parseHead(_ text: String) -> HTTPHead {
+    private static func parseHead(_ text: String) -> HTTPHead {
         var statusCode: Int?
         var contentLength: Int?
         var chunked = false

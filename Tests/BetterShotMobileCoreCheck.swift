@@ -191,13 +191,24 @@ struct BetterShotMobileCoreCheck {
                          "cover must clamp to the unit square: \(cover)")
         }
 
-        // Padding clamps instead of overflowing on a full-width line.
+        // Padding clamps instead of overflowing on a full-width line:
+        // 8% width padding clamps to the unit square, and 8% height
+        // padding on each side grows a 0.5-high line to 0.54.
         let wide = MobileSmartRedactor.TextLine(text: "wide \(key)", x: 0, y: 0, width: 1, height: 0.5)
         let wideCover = MobileSmartRedactor.redactions(in: [wide]).first
         precondition(wideCover?.x == 0 && wideCover?.y == 0
                      && abs((wideCover?.width ?? 0) - 1) < 1e-9
-                     && abs((wideCover?.height ?? 0) - 1) < 1e-9,
+                     && abs((wideCover?.height ?? 0) - 0.54) < 1e-9,
                      "got \(String(describing: wideCover))")
+
+        // A full-height line clamps the other way: padding stops at the
+        // unit square instead of overflowing past the image edge.
+        let tall = MobileSmartRedactor.TextLine(text: "tall \(key)", x: 0, y: 0, width: 0.5, height: 1)
+        let tallCover = MobileSmartRedactor.redactions(in: [tall]).first
+        precondition(tallCover?.x == 0 && tallCover?.y == 0
+                     && abs((tallCover?.width ?? 0) - 0.54) < 1e-9
+                     && abs((tallCover?.height ?? 0) - 1) < 1e-9,
+                     "got \(String(describing: tallCover))")
 
         // Plain text redacts nothing.
         let clean = MobileSmartRedactor.TextLine(text: "ship the release notes",
