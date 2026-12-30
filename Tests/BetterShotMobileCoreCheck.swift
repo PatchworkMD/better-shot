@@ -23,7 +23,7 @@ struct BetterShotMobileCoreCheck {
                                                 aspectRatio: aspect, zoom: 2)
         precondition(abs(rect.width - 0.5) < 1e-9, "got \(rect.width)")
         precondition(abs(rect.height - 0.5 / aspect) < 1e-9, "got \(rect.height)")
-        precondition(abs(rect.x - 0.25) < 1e-9 && abs(rect.y - 0.5 - rect.height / 2) < 1e-9,
+        precondition(abs(rect.x - 0.25) < 1e-9 && abs(rect.y + rect.height / 2 - 0.5) < 1e-9,
                      "not centered: \(rect)")
 
         // Edge pins slide the crop inside the image instead of clipping it.
@@ -54,7 +54,7 @@ struct BetterShotMobileCoreCheck {
         precondition(pin.n == 1 && abs(pin.x - 0.42) < 1e-9 && abs(pin.y - 0.13) < 1e-9)
 
         // Shape annotations keep normalized coordinates through coding.
-        let shape = MarkupAnnotations.Shape.arrow(.init(from: .zero, CGPoint(x: 1, y: 1)))
+        let shape = MarkupAnnotations.Shape.arrow(.init(from: .zero, to: CGPoint(x: 1, y: 1)))
         let encoded = try JSONEncoder().encode(shape)
         let decoded = try JSONDecoder().decode(MarkupAnnotations.Shape.self, from: encoded)
         precondition(decoded == shape)

@@ -110,9 +110,8 @@ struct MobileBatchManifest: Codable, Equatable, Sendable {
         var systemInfo = utsname()
         uname(&systemInfo)
         let machine = Mirror(reflecting: systemInfo.machine).children.compactMap { child -> Character? in
-            guard let value = child.value as? Int8, value > 0,
-                  let scalar = UnicodeScalar(UInt8(value)) else { return nil }
-            return Character(scalar)
+            guard let value = child.value as? Int8, value > 0 else { return nil }
+            return Character(UnicodeScalar(UInt8(value)))
         }
         let name = String(machine)
         if name.hasPrefix("iPhone") { return "iPhone" }

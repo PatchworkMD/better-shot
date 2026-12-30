@@ -8,8 +8,7 @@ struct OpenBetterShotIntent: AppIntent {
     static let description = IntentDescription("Opens the latest screenshots reel.")
     static let openAppWhenRun = true
 
-    @MainActor
-    func perform() async throws -> some PerformResult {
+    func perform() async throws -> some IntentResult {
         .result()
     }
 }

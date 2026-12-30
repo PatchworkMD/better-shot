@@ -1,4 +1,5 @@
 import PencilKit
+import Photos
 import SwiftUI
 import UIKit
 
@@ -49,6 +50,7 @@ struct MarkupStudioView: View {
             }
         }
         .task { await loadSubject() }
+        .onDisappear { recorder.cancel() }
         .sheet(isPresented: $sharePresented) {
             ShareSheet(items: shareItems())
         }
@@ -183,7 +185,7 @@ struct MarkupStudioView: View {
         } label: {
             Image(systemName: recorder.state == .recording ? "stop.circle.fill" : "mic.circle")
                 .font(.title2)
-                .foregroundStyle(recorder.state == .recording ? .red : .accent)
+                .foregroundStyle(recorder.state == .recording ? .red : .accentColor)
                 .frame(minWidth: 44, minHeight: 44)
         }
         .buttonStyle(.plain)

@@ -24,8 +24,7 @@ struct DeckSendSheet: View {
                 if let relayEndpoint {
                     Section("Relay") {
                         sendRow(label: "Send to Relay", icon: "antenna.radiowaves.left.and.right") {
-                            await send { try await MacDeckSender.send(batch, to: relayEndpoint,
-                                                                      bearer: relayToken) }
+                            try await MacDeckSender.send(batch, to: relayEndpoint, bearer: relayToken)
                         }
                     }
                 }
@@ -36,7 +35,7 @@ struct DeckSendSheet: View {
                     }
                     ForEach(discovery.decks) { deck in
                         sendRow(label: deck.name, icon: "macbook") {
-                            await send { try await MacDeckSender.send(batch, to: deck) }
+                            try await MacDeckSender.send(batch, to: deck)
                         }
                     }
                 }
@@ -60,7 +59,7 @@ struct DeckSendSheet: View {
         .onDisappear { discovery.stop() }
     }
 
-    private func sendRow(label: String, icon: String, action: @escaping () async -> [String]) -> some View {
+    private func sendRow(label: String, icon: String, action: @escaping () async throws -> [String]) -> some View {
         Button {
             Task { await send(action) }
         } label: {
@@ -75,7 +74,7 @@ struct DeckSendSheet: View {
         .disabled(sending)
     }
 
-    private func send(_ action: () async -> [String]) async {
+    private func send(_ action: () async throws -> [String]) async {
         sending = true
         defer { sending = false }
         do {

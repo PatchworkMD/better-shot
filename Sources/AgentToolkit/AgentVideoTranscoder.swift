@@ -1,7 +1,9 @@
 import AVFoundation
 import CoreMedia
 import CoreVideo
+#if os(macOS)
 import VideoToolbox
+#endif
 
 /// Writes a compact MP4 derivative of a recording for Agent Toolkit paste
 /// targets. The source is only read: the screen master, the session package,
@@ -108,11 +110,13 @@ enum AgentVideoTranscoder {
                 AVVideoAllowFrameReorderingKey: false,
             ],
         ]
+        #if os(macOS)
         if codec == .hevc {
             settings[AVVideoEncoderSpecificationKey] = [
                 kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder as String: true,
             ]
         }
+        #endif
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
         input.transform = transform
         guard writer.canAdd(input) else { throw Failure.cannotConfigure }

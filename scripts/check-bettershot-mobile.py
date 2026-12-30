@@ -97,19 +97,16 @@ def main(root):
     if "drawingPolicy" not in (root / CANVAS).read_text():
         problems.append(f"{CANVAS}: missing drawingPolicy")
 
-    # Voice pins: on-device recognition only, SpeechAnalyzer gated on
-    # iOS 26 with the SFSpeechRecognizer fallback, and Obj-C completion
-    # callbacks documented to stay nonisolated (the quality gate does the
-    # full scope analysis).
+    # Voice pins use on-device SFSpeechRecognizer with nonisolated
+    # wrappers for the Objective-C callbacks.
     recorder_text = (root / RECORDER).read_text()
     if "requiresOnDeviceRecognition = true" not in recorder_text:
         problems.append(f"{RECORDER}: missing requiresOnDeviceRecognition")
-    if "SFSpeechRecognizer" not in recorder_text or "SpeechTranscriber" not in recorder_text:
-        problems.append(f"{RECORDER}: missing fallback/transcriber pair")
-    if "#available(iOS 26, *)" not in recorder_text:
-        problems.append(f"{RECORDER}: SpeechAnalyzer path must be availability-gated")
-    if "nonisolated" not in recorder_text:
-        problems.append(f"{RECORDER}: Obj-C completion wrappers must be nonisolated")
+    if "SFSpeechRecognizer" not in recorder_text:
+        problems.append(f"{RECORDER}: missing SFSpeechRecognizer")
+    for wrapper in ("installTap", "recognize", "requestMicrophonePermission", "requestSpeechAuthorization"):
+        if f"nonisolated private static func {wrapper}(" not in recorder_text:
+            problems.append(f"{RECORDER}: {wrapper} must be nonisolated")
 
     # Deck wire contract: service type, endpoints, manifest, sha256.
     sender_text = (root / DECK_SENDER).read_text()

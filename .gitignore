@@ -24,6 +24,9 @@ Package.resolved
 !.vscode/extensions.json
 .idea
 
+# Generated mobile project
+BetterShotMobile.xcodeproj/
+
 # Release builds
 release/
 build-arm64/

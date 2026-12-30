@@ -10,7 +10,7 @@ import Foundation
 /// budget.
 enum DetailInsetCropper {
     /// Normalized 0-1 rectangle with a top-left origin.
-    struct NormalizedRect: Equatable, Sendable {
+    struct NormalizedRect: Codable, Equatable, Sendable {
         let x: Double
         let y: Double
         let width: Double

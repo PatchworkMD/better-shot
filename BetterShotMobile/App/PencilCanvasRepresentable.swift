@@ -97,7 +97,7 @@ struct PencilCanvasRepresentable: UIViewRepresentable {
             // callout that was just drawn.
             guard let handler = parent?.onStrokeEnded,
                   let latest = canvasView.drawing.strokes.last else { return }
-            let bounds = latest.bounds
+            let bounds = latest.renderBounds
             guard !bounds.isNull else { return }
             handler(CGPoint(x: bounds.midX, y: bounds.midY))
         }
