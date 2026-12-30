@@ -1,0 +1,56 @@
+name: BetterShotMobile
+options:
+  bundleIdPrefix: com.bettershot
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+  generateEmptyDirectories: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    SWIFT_APPROACHABLE_CONCURRENCY: true
+    SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY: true
+    IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+
+targets:
+  BetterShotMobile:
+    type: application
+    platform: iOS
+    sources:
+      # The iOS app shares the portable Agent Toolkit with the Mac app:
+      # one checkout, zero duplication.
+      - path: App
+      - path: ../Sources/AgentToolkit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.bettershot.mobile
+        PRODUCT_NAME: BetterShot Mobile
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_STYLE: Automatic
+        SUPPORTS_MACCATALYST: false
+        LD_RUNPATH_SEARCH_PATHS: "@executable_path/Frameworks"
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: BetterShot Mobile
+        CFBundleShortVersionString: "0.1.0"
+        CFBundleVersion: "1"
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        NSPhotoLibraryUsageDescription: BetterShot Mobile reads your latest screenshots so the reel can surface them instantly. Screenshots are never modified or deleted.
+        NSMicrophoneUsageDescription: The microphone records Voice Pins, short spoken notes attached to your markup. Audio is transcribed on device and never uploaded.
+        NSSpeechRecognitionUsageDescription: Speech recognition transcribes Voice Pins on device. Only the transcript text is kept.
+        NSLocalNetworkUsageDescription: BetterShot Mobile finds BetterShot decks on your local network so you can send captures to your Mac.
+        NSBonjourServices:
+          - _bettershot-deck._tcp

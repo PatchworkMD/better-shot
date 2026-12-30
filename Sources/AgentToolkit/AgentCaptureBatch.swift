@@ -1,5 +1,11 @@
-import AppKit
+import Foundation
 import UniformTypeIdentifiers
+
+#if os(macOS)
+import AppKit
+#elseif os(iOS)
+import UIKit
+#endif
 
 /// Prepares ordered Agent Toolkit paste payloads: compact image parts with
 /// optional on-device text, plus compact recording derivatives.
@@ -59,6 +65,35 @@ enum AgentCaptureBatch {
         return Capture(image: try AgentImageEncoder.encode(bytes, longEdge: longEdge, target: target), text: text)
     }
 
+    /// Deterministic Markdown section for one batch item: the capture or
+    /// recording header, recognized text, byte metadata, and an honest
+    /// truncation count instead of silent drops. Shared by every platform
+    /// writer so the sections never drift between Mac and iOS.
+    nonisolated static func section(for item: Item, index: Int, metadata: Bool) -> String {
+        switch item {
+        case .capture(let capture):
+            let total = capture.image.parts.count + capture.image.skippedParts
+            var section = "## Capture \(index + 1)"
+            if !capture.text.isEmpty { section += "\n\n" + capture.text }
+            if metadata {
+                section += "\n\nBytes: \(capture.image.originalBytes) original, \(capture.image.compactBytes) compact."
+            }
+            if capture.image.skippedParts > 0 {
+                section += "\n\nTruncated: \(capture.image.skippedParts) of \(total) image parts omitted."
+            }
+            return section
+        case .recording(let recording):
+            var section = "## Recording \(index + 1)"
+            if metadata {
+                section += "\n\nBytes: \(recording.originalBytes) original, \(recording.compactBytes) compact (\(recording.codec))."
+            } else {
+                section += "\n\n\(recording.compactBytes) bytes compact (\(recording.codec))."
+            }
+            return section
+        }
+    }
+
+    #if os(macOS)
     /// Deterministic Markdown summary first, then image parts in order, then
     /// recording files. Truncation is reported instead of silently dropped.
     @MainActor
@@ -70,18 +105,10 @@ enum AgentCaptureBatch {
         var sections: [String] = []
 
         for (index, item) in items.enumerated() {
+            sections.append(section(for: item, index: index, metadata: metadata))
             switch item {
             case .capture(let capture):
                 let total = capture.image.parts.count + capture.image.skippedParts
-                var section = "## Capture \(index + 1)"
-                if !capture.text.isEmpty { section += "\n\n" + capture.text }
-                if metadata {
-                    section += "\n\nBytes: \(capture.image.originalBytes) original, \(capture.image.compactBytes) compact."
-                }
-                if capture.image.skippedParts > 0 {
-                    section += "\n\nTruncated: \(capture.image.skippedParts) of \(total) image parts omitted."
-                }
-                sections.append(section)
                 for (partIndex, part) in capture.image.parts.enumerated() {
                     let entry = NSPasteboardItem()
                     entry.setData(part.bytes, forType: .init(part.type))
@@ -91,13 +118,6 @@ enum AgentCaptureBatch {
                     entries.append(entry)
                 }
             case .recording(let recording):
-                var section = "## Recording \(index + 1)"
-                if metadata {
-                    section += "\n\nBytes: \(recording.originalBytes) original, \(recording.compactBytes) compact (\(recording.codec))."
-                } else {
-                    section += "\n\n\(recording.compactBytes) bytes compact (\(recording.codec))."
-                }
-                sections.append(section)
                 files.append(recording.url as NSURL)
             }
         }
@@ -111,4 +131,30 @@ enum AgentCaptureBatch {
         objects.append(contentsOf: files)
         return pasteboard.writeObjects(objects)
     }
+    #endif
+
+    #if os(iOS)
+    /// Writes the multi-item AI bundle to the system pasteboard: ordered
+    /// compressed image parts, detail insets after their parent image in
+    /// pin order, and one structured Markdown context item summarizing the
+    /// batch with numbered Voice Pins and OCR text.
+    @MainActor
+    static func write(_ items: [Item], metadata: Bool,
+                      to pasteboard: UIPasteboard = .general) -> Bool {
+        guard !items.isEmpty else { return false }
+        var pasteItems: [[String: Any]] = []
+        for item in items {
+            guard case .capture(let capture) = item else { continue }
+            for part in capture.image.parts {
+                pasteItems.append([part.type: part.bytes])
+            }
+        }
+        let summary = items.enumerated()
+            .map { section(for: $0.element, index: $0.offset, metadata: metadata) }
+            .joined(separator: "\n\n")
+        pasteItems.append([UTType.utf8PlainText.identifier: Data(summary.utf8)])
+        pasteboard.setItems(pasteItems)
+        return true
+    }
+    #endif
 }

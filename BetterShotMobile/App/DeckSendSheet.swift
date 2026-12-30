@@ -1,0 +1,93 @@
+import SwiftUI
+
+/// Sending a batch: pick a nearby Bonjour deck, or send to the relay URL
+/// configured in Settings when one is set.
+struct DeckSendSheet: View {
+    let batch: MobileBatchExporter.ExportedBatch
+
+    @Environment(\.dismiss) private var dismiss
+    @StateObject private var discovery = DeckDiscovery()
+    @AppStorage(MobileAgentPreferences.relayURLKey) private var relayURL = ""
+    @AppStorage(MobileAgentPreferences.relayTokenKey) private var relayToken = ""
+    @State private var sending = false
+    @State private var outcome: String?
+
+    private var relayEndpoint: URL? {
+        let trimmed = relayURL.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return nil }
+        return URL(string: trimmed)
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let relayEndpoint {
+                    Section("Relay") {
+                        sendRow(label: "Send to Relay", icon: "antenna.radiowaves.left.and.right") {
+                            await send { try await MacDeckSender.send(batch, to: relayEndpoint,
+                                                                      bearer: relayToken) }
+                        }
+                    }
+                }
+                Section("Nearby Decks") {
+                    if discovery.decks.isEmpty {
+                        Text(discovery.browsing ? "Searching for decks…" : "No decks found")
+                            .foregroundStyle(.secondary)
+                    }
+                    ForEach(discovery.decks) { deck in
+                        sendRow(label: deck.name, icon: "macbook") {
+                            await send { try await MacDeckSender.send(batch, to: deck) }
+                        }
+                    }
+                }
+                if let outcome {
+                    Section("Result") {
+                        Text(outcome)
+                    }
+                }
+            }
+            .navigationTitle("Send to Deck")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") {
+                        dismiss()
+                    }
+                }
+            }
+        }
+        .task { discovery.start() }
+        .onDisappear { discovery.stop() }
+    }
+
+    private func sendRow(label: String, icon: String, action: @escaping () async -> [String]) -> some View {
+        Button {
+            Task { await send(action) }
+        } label: {
+            HStack {
+                Label(label, systemImage: icon)
+                if sending {
+                    Spacer()
+                    ProgressView()
+                }
+            }
+        }
+        .disabled(sending)
+    }
+
+    private func send(_ action: () async -> [String]) async {
+        sending = true
+        defer { sending = false }
+        do {
+            let acks = try await action()
+            let perCapture = acks.count == batch.manifest.captures.count
+                ? "\(acks.count) captures acked"
+                : "sent"
+            outcome = "Batch \(perCapture)"
+        } catch is CancellationError {
+            outcome = "Send cancelled"
+        } catch {
+            outcome = "Send failed; check the deck receiver"
+        }
+    }
+}

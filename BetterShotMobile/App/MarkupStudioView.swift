@@ -1,0 +1,420 @@
+import PencilKit
+import SwiftUI
+import UIKit
+
+/// The Apple Pencil markup studio: PencilKit ink with a finger/pencil
+/// policy, smart arrow, circle, and redaction shape tools, spatial voice
+/// pins numbered in speaking order (each carrying a 2x detail inset), and
+/// one-tap delivery of the finished capture. Direct manipulation, no
+/// modal dialogs; every touch target is at least 44 pt.
+struct MarkupStudioView: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    let screenshot: ScreenshotLibraryStore.Screenshot
+    let target: AgentToolkitSettings.Target
+    var onChange: (() -> Void)? = nil
+
+    @State private var drawing = PKDrawing()
+    @State private var annotations: [MarkupAnnotations.Shape] = []
+    @State private var tool: MarkupTool = .pen
+    @State private var penColor: PenColor = .red
+    @State private var pencilOnly = true
+    @State private var pins: [VoicePin] = []
+    @StateObject private var recorder = VoicePinRecorder()
+    @State private var subjectImage: UIImage?
+    @State private var lastStrokeCentroid: CGPoint?
+    @State private var preparing = false
+    @State private var sharePresented = false
+    @State private var deckBatch: MobileBatchExporter.ExportedBatch?
+    @State private var notice: String?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            canvasArea
+            toolBar
+            if !pins.isEmpty {
+                pinStrip
+            }
+            deliveryBar
+        }
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationTitle("Markup Studio")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("Done") {
+                    onChange?()
+                    dismiss()
+                }
+            }
+        }
+        .task { await loadSubject() }
+        .sheet(isPresented: $sharePresented) {
+            ShareSheet(items: shareItems())
+        }
+        .sheet(item: $deckBatch) { batch in
+            DeckSendSheet(batch: batch)
+        }
+        .overlay(alignment: .bottom) {
+            if let notice {
+                noticeView(notice)
+            }
+        }
+    }
+
+    // MARK: Canvas
+
+    private var canvasArea: some View {
+        GeometryReader { proxy in
+            ZStack {
+                if let subjectImage {
+                    canvasStack(image: subjectImage, container: proxy.size)
+                } else {
+                    ProgressView()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+            .frame(width: proxy.size.width, height: proxy.size.height)
+        }
+        .background(.black.opacity(0.9))
+    }
+
+    /// The canvas and every annotation live in the image's own coordinate
+    /// space, scaled as one group to fit the available area. One space
+    /// means ink, shapes, pins, and the exported bitmap all agree, and
+    /// touch handling still lands exactly where it looks.
+    private func canvasStack(image: UIImage, container: CGSize) -> some View {
+        let scale = min(container.width / max(image.size.width, 1),
+                        container.height / max(image.size.height, 1))
+        let scaledSize = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+        return ZStack {
+            Image(uiImage: image)
+                .resizable()
+                .frame(width: image.size.width, height: image.size.height)
+            PencilCanvasRepresentable(
+                drawing: $drawing,
+                tool: tool,
+                penColor: penColor,
+                pencilOnly: pencilOnly,
+                onStrokeEnded: { centroid in
+                    lastStrokeCentroid = centroid
+                })
+                .frame(width: image.size.width, height: image.size.height)
+            ShapeCaptureLayer(tool: tool, imageSize: image.size, annotations: $annotations)
+                .frame(width: image.size.width, height: image.size.height)
+            pinOverlay(image: image)
+        }
+        .scaleEffect(scale)
+        .frame(width: scaledSize.width, height: scaledSize.height)
+    }
+
+    private func pinOverlay(image: UIImage) -> some View {
+        ZStack {
+            ForEach(pins) { pin in
+                VoicePinBadge(number: pin.n)
+                    .position(x: pin.x * image.size.width, y: pin.y * image.size.height)
+            }
+        }
+        .frame(width: image.size.width, height: image.size.height)
+        .allowsHitTesting(false)
+    }
+
+    // MARK: Tools
+
+    private var toolBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 10) {
+                toolButton(.pen, label: "Pen", icon: "pencil.tip")
+                if tool == .pen {
+                    colorButton(.red)
+                    colorButton(.amber)
+                    colorButton(.blue)
+                }
+                toolButton(.eraser, label: "Erase", icon: "eraser")
+                toolButton(.arrow, label: "Arrow", icon: "arrow.up.right")
+                toolButton(.circle, label: "Circle", icon: "circle")
+                toolButton(.redact, label: "Redact", icon: "rectangle.inset.filled")
+                Divider().frame(height: 24)
+                Toggle(isOn: $pencilOnly) {
+                    Label("Pencil Only", systemImage: "pencil.and.scribble")
+                }
+                .toggleStyle(.button)
+                .accessibilityLabel("Pencil Only")
+                micButton
+            }
+            .padding(.horizontal)
+            .padding(.vertical, 10)
+        }
+    }
+
+    private func toolButton(_ tool: MarkupTool, label: String, icon: String) -> some View {
+        Button {
+            withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {
+                self.tool = tool
+            }
+        } label: {
+            Label(label, systemImage: icon)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.large)
+        .tint(self.tool == tool ? .red : .accentColor)
+        .accessibilityAddTraits(self.tool == tool ? .isSelected : [])
+    }
+
+    private func colorButton(_ color: PenColor) -> some View {
+        Button {
+            penColor = color
+        } label: {
+            Circle()
+                .fill(Color(color.uiColor))
+                .frame(width: 24, height: 24)
+                .overlay {
+                    Circle().strokeBorder(.white, lineWidth: penColor == color ? 2 : 0)
+                }
+                .frame(minWidth: 44, minHeight: 44)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(color.rawValue) pen")
+    }
+
+    private var micButton: some View {
+        Button {
+            Task { await toggleRecording() }
+        } label: {
+            Image(systemName: recorder.state == .recording ? "stop.circle.fill" : "mic.circle")
+                .font(.title2)
+                .foregroundStyle(recorder.state == .recording ? .red : .accent)
+                .frame(minWidth: 44, minHeight: 44)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(recorder.state == .recording ? "Stop Voice Pin" : "Add Voice Pin")
+    }
+
+    // MARK: Pins
+
+    private var pinStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(pins) { pin in
+                    pinEditor(pin)
+                }
+            }
+            .padding(.horizontal)
+            .padding(.vertical, 6)
+        }
+        .frame(height: 72)
+    }
+
+    private func pinEditor(_ pin: VoicePin) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("Pin \(pin.n)")
+                .font(.caption.weight(.semibold))
+            TextField("Transcript", text: pinTextBinding(pin))
+                .textFieldStyle(.roundedBorder)
+                .frame(width: 220)
+        }
+        .padding(8)
+        .liquidGlass()
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    private func pinTextBinding(_ pin: VoicePin) -> Binding<String> {
+        Binding(
+            get: {
+                pins.first { $0.id == pin.id }?.text ?? ""
+            },
+            set: { newValue in
+                if let index = pins.firstIndex(where: { $0.id == pin.id }) {
+                    pins[index].text = newValue
+                }
+            }
+        )
+    }
+
+    // MARK: Delivery
+
+    private var deliveryBar: some View {
+        HStack(spacing: 12) {
+            Button {
+                Task { await copyBundle() }
+            } label: {
+                Label("Copy Bundle", systemImage: "doc.on.doc")
+            }
+            .disabled(preparing)
+
+            Button {
+                sharePresented = true
+            } label: {
+                Label("Share", systemImage: "square.and.arrow.up")
+            }
+            .disabled(pins.isEmpty && annotations.isEmpty && drawing.strokes.isEmpty)
+
+            Button {
+                Task { await presentDeckSend() }
+            } label: {
+                Label("Send", systemImage: "macbook.and.iphone")
+            }
+            .disabled(preparing)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.large)
+        .padding(.horizontal)
+        .padding(.vertical, 8)
+    }
+
+    private func noticeView(_ text: String) -> some View {
+        Text(text)
+            .font(.footnote.weight(.medium))
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .liquidGlass()
+            .clipShape(Capsule())
+            .padding(.bottom, 12)
+            .task {
+                try? await Task.sleep(for: .seconds(2))
+                notice = nil
+            }
+    }
+
+    // MARK: Actions
+
+    private func loadSubject() async {
+        guard subjectImage == nil else { return }
+        subjectImage = await ScreenshotStoreBridge.fullImage(for: screenshot)
+    }
+
+    private func toggleRecording() async {
+        if recorder.state == .recording {
+            if let transcript = await recorder.stop(), !transcript.isEmpty {
+                addPin(text: transcript)
+            } else {
+                notice = "No speech captured"
+            }
+        } else {
+            await recorder.start()
+            if recorder.state == .denied {
+                notice = "Microphone or speech access denied"
+            } else if recorder.state == .unavailable {
+                notice = "On-device speech unavailable"
+            }
+        }
+    }
+
+    private func addPin(text: String) {
+        let aspect = subjectAspect
+        let location: CGPoint
+        if let centroid = lastStrokeCentroid, let subjectImage {
+            let width = max(subjectImage.size.width, 1)
+            let height = max(subjectImage.size.height, 1)
+            location = CGPoint(x: centroid.x / width, y: centroid.y / height)
+        } else {
+            location = CGPoint(x: 0.5, y: 0.5)
+        }
+        let pin = VoicePin(n: pins.count + 1, x: location.x, y: location.y,
+                           aspectRatio: aspect, text: text)
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {
+            pins.append(pin)
+        }
+        lastStrokeCentroid = nil
+    }
+
+    private var subjectAspect: Double {
+        guard let subjectImage,
+              subjectImage.size.height > 0 else { return 1 }
+        return subjectImage.size.width / subjectImage.size.height
+    }
+
+    /// Full-resolution compose: screenshot, vector shapes, and PencilKit
+    /// ink, with pin coordinates converted to the image's normalized
+    /// space.
+    private func compose(image: UIImage) -> UIImage {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let renderer = UIGraphicsImageRenderer(size: image.size, format: format)
+        return renderer.image { context in
+            image.draw(at: .zero)
+            MarkupAnnotations.render(annotations: annotations,
+                                      in: context.cgContext,
+                                      pixelsWide: Double(image.size.width),
+                                      pixelsHigh: Double(image.size.height))
+            let ink = drawing.image(from: CGRect(origin: .zero, size: image.size), scale: 1)
+            ink.draw(at: .zero)
+        }
+    }
+
+    private func exportBatch() async -> MobileBatchExporter.ExportedBatch? {
+        guard let subjectImage else { return nil }
+        let composed = compose(image: subjectImage)
+        let input = MobileBatchExporter.Input(
+            id: screenshot.id,
+            image: composed,
+            originalBytes: composed.jpegData(compressionQuality: 0.95)?.count ?? 0,
+            pins: pins,
+            redact: true,
+            includeOCR: true)
+        return await MobileBatchExporter.export([input], target: target)
+    }
+
+    private func copyBundle() async {
+        preparing = true
+        defer { preparing = false }
+        guard let batch = await exportBatch() else {
+            notice = "Copy needs the screenshot"
+            return
+        }
+        let written = AgentCaptureBatch.write(batch.pasteItems, metadata: true)
+        notice = written ? "AI bundle copied" : "Copy failed"
+    }
+
+    private func presentDeckSend() async {
+        preparing = true
+        defer { preparing = false }
+        guard let batch = await exportBatch() else {
+            notice = "Send needs the screenshot"
+            return
+        }
+        deckBatch = batch
+    }
+
+    private func shareItems() -> [Any] {
+        guard let subjectImage else { return [] }
+        return [compose(image: subjectImage)]
+    }
+}
+
+/// Numbered voice pin badge over the canvas.
+private struct VoicePinBadge: View {
+    let number: Int
+
+    var body: some View {
+        Text("\(number)")
+            .font(.caption.weight(.bold))
+            .foregroundStyle(.white)
+            .frame(minWidth: 28, minHeight: 28)
+            .background(Circle().fill(.red))
+            .overlay {
+                Circle().strokeBorder(.white, lineWidth: 2)
+            }
+            .accessibilityLabel("Voice pin \(number)")
+    }
+}
+
+/// Loads full-resolution markup subjects from the photo library without
+/// ever writing back.
+@MainActor
+enum ScreenshotStoreBridge {
+    static func fullImage(for screenshot: ScreenshotLibraryStore.Screenshot) async -> UIImage? {
+        let options = PHImageRequestOptions()
+        options.isNetworkAccessAllowed = false
+        options.deliveryMode = .highQualityFormat
+        return await withCheckedContinuation { continuation in
+            let manager = PHCachingImageManager()
+            manager.requestImage(for: screenshot.asset,
+                                 targetSize: CGSize(width: 8192, height: 8192),
+                                 contentMode: .aspectFit,
+                                 options: options) { image, _ in
+                continuation.resume(returning: image)
+            }
+        }
+    }
+}

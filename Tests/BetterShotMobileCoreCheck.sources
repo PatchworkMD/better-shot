@@ -1,0 +1,8 @@
+Sources/AgentToolkit/AgentCaptureBatch.swift
+Sources/AgentToolkit/AgentImageEncoder.swift
+Sources/AgentToolkit/AgentOCRRecognizer.swift
+Sources/AgentToolkit/AgentToolkitSettings.swift
+BetterShotMobile/App/DetailInsetCropper.swift
+BetterShotMobile/App/MarkupAnnotations.swift
+BetterShotMobile/App/MobileBatchManifest.swift
+BetterShotMobile/App/MobileSmartRedactor.swift
