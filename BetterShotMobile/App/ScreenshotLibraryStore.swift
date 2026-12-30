@@ -5,11 +5,14 @@ import UIKit
 
 /// The latest screenshots straight from the photo library. The initial
 /// fetch reads asset metadata only, so the reel is on screen immediately;
-/// full image data loads lazily per capture when it is needed. Nothing in
-/// this store ever writes back to the photo library.
+/// full image data loads lazily per capture when it is needed. The store
+/// observes the photo library live, so new screenshots and deletions
+/// surface without a relaunch, and it tracks authorization so the reel can
+/// offer recovery instead of an empty state. Nothing in this store ever
+/// writes back to the photo library.
 @MainActor
 @Observable
-final class ScreenshotLibraryStore {
+final class ScreenshotLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
     struct Screenshot: Identifiable, Equatable {
         let id: String
         let asset: PHAsset
@@ -26,30 +29,78 @@ final class ScreenshotLibraryStore {
     var orderedSelection: [String] = []
 
     private let manager = PHCachingImageManager()
+    /// The live fetch result change details are computed against.
+    private var fetchResult: PHFetchResult<PHAsset>?
+
+    override init() {
+        super.init()
+        PHPhotoLibrary.shared().register(self)
+    }
+
+    deinit {
+        PHPhotoLibrary.shared().unregisterChangeObserver(self)
+    }
 
     /// Requests photo access and fetches the latest screenshots. Authorized
     /// and limited libraries both surface the reel.
     func loadLatest() async {
         authorization = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
-        guard authorization == .authorized || authorization == .limited else { return }
+        guard authorization == .authorized || authorization == .limited else {
+            screenshots = []
+            return
+        }
+        refetch()
+    }
+
+    /// Manual refresh: re-reads the current authorization (which may have
+    /// changed in Settings while the app ran) and refetches the reel.
+    func refresh() async {
+        authorization = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        guard authorization == .authorized || authorization == .limited else {
+            screenshots = []
+            return
+        }
         refetch()
     }
 
     private func refetch() {
         let options = PHFetchOptions()
         options.predicate = NSPredicate(format: "mediaSubtypes & %d",
-                                         PHAssetMediaSubtype.photoScreenshot.rawValue)
+                                        PHAssetMediaSubtype.photoScreenshot.rawValue)
         options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
         options.fetchLimit = 60
         let result = PHAsset.fetchAssets(with: .image, options: options)
+        fetchResult = result
+        screenshots = Self.screenshots(from: result)
+        orderedSelection = orderedSelection.filter { id in screenshots.contains { $0.id == id } }
+    }
+
+    // MARK: PHPhotoLibraryChangeObserver
+
+    /// Obj-C callback: stays nonisolated so it never inherits MainActor
+    /// isolation, then hops to the main actor to apply the change.
+    nonisolated func photoLibraryDidChange(_ changeInstance: PHChange) {
+        Task { @MainActor in
+            applyLibraryChange(changeInstance)
+        }
+    }
+
+    @MainActor private func applyLibraryChange(_ change: PHChange) {
+        guard let previous = fetchResult,
+              let details = change.changeDetails(for: previous) else { return }
+        fetchResult = details.fetchResultAfterChanges
+        screenshots = Self.screenshots(from: details.fetchResultAfterChanges)
+        orderedSelection = orderedSelection.filter { id in screenshots.contains { $0.id == id } }
+    }
+
+    private static func screenshots(from result: PHFetchResult<PHAsset>) -> [Screenshot] {
         var latest: [Screenshot] = []
         latest.reserveCapacity(result.count)
         result.enumerateObjects { asset, _, _ in
             latest.append(Screenshot(id: asset.localIdentifier, asset: asset,
                                      createdAt: asset.creationDate ?? .distantPast))
         }
-        screenshots = latest
-        orderedSelection = orderedSelection.filter { id in latest.contains { $0.id == id } }
+        return latest
     }
 
     /// Badge (1-based) for an asset id, or nil when unselected.

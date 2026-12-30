@@ -8,7 +8,6 @@ struct DeckSendSheet: View {
     @Environment(\.dismiss) private var dismiss
     @StateObject private var discovery = DeckDiscovery()
     @AppStorage(MobileAgentPreferences.relayURLKey) private var relayURL = ""
-    @AppStorage(MobileAgentPreferences.relayTokenKey) private var relayToken = ""
     @State private var sending = false
     @State private var outcome: String?
 
@@ -24,7 +23,8 @@ struct DeckSendSheet: View {
                 if let relayEndpoint {
                     Section("Relay") {
                         sendRow(label: "Send to Relay", icon: "antenna.radiowaves.left.and.right") {
-                            try await MacDeckSender.send(batch, to: relayEndpoint, bearer: relayToken)
+                            try await MacDeckSender.send(batch, to: relayEndpoint,
+                                                         bearer: MobileAgentPreferences.pairedBearerToken)
                         }
                     }
                 }
@@ -85,6 +85,8 @@ struct DeckSendSheet: View {
             outcome = "Batch \(perCapture)"
         } catch is CancellationError {
             outcome = "Send cancelled"
+        } catch DeckSendError.timeout {
+            outcome = "The deck did not answer in time; check the receiver"
         } catch {
             outcome = "Send failed; check the deck receiver"
         }

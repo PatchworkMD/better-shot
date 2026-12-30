@@ -14,11 +14,25 @@ struct MobileBatchManifest: Codable, Equatable, Sendable {
         let text: String
     }
 
+    /// One ordered tile part of a capture image: tall scroll captures
+    /// tile vertically, and every tile ships with its own verified hash.
+    struct Tile: Codable, Equatable, Sendable {
+        let file: String
+        let codec: String
+        let bytes: Int
+        let sha256: String
+    }
+
     struct Inset: Codable, Equatable, Sendable {
         let forPin: Int
         let rect: [Double]
         let scale: Int
         let file: String
+        /// Codec, size, and sha256 of the inset part. Optional so
+        /// manifests written before per-inset hashing still decode.
+        let codec: String?
+        let bytes: Int?
+        let sha256: String?
     }
 
     struct Capture: Codable, Equatable, Sendable {
@@ -30,6 +44,10 @@ struct MobileBatchManifest: Codable, Equatable, Sendable {
         let bytes: Int
         let sha256: String
         let longEdge: Int
+        /// Every ordered tile part of the capture, first tile included,
+        /// each with its own sha256. Optional so pre-tile manifests still
+        /// decode; the first tile always matches `file`/`sha256`.
+        var tiles: [Tile]?
         var pins: [Pin]
         var insets: [Inset]
     }
@@ -86,20 +104,33 @@ struct MobileBatchManifest: Codable, Equatable, Sendable {
         case mismatch(String)
     }
 
-    /// Verifies every capture's recorded sha256 against its part bytes and
-    /// that every inset part is present, before the batch leaves the
-    /// sender. The receiver re-checks.
+    /// Verifies every recorded part hash — the capture's first tile, every
+    /// additional tile, and every detail inset — before the batch leaves
+    /// the sender. Insets recorded before per-inset hashing fall back to a
+    /// presence check. The receiver re-checks.
     nonisolated func verify(parts: [String: Data]) throws {
         for capture in captures {
-            guard let bytes = parts[capture.file] else {
-                throw IntegrityError.missingPart(capture.file)
+            try verifyPart(file: capture.file, sha256: capture.sha256, in: parts)
+            for tile in capture.tiles ?? [] {
+                try verifyPart(file: tile.file, sha256: tile.sha256, in: parts)
             }
-            guard Self.sha256Hex(bytes) == capture.sha256 else {
-                throw IntegrityError.mismatch(capture.file)
+            for inset in capture.insets {
+                if let sha256 = inset.sha256 {
+                    try verifyPart(file: inset.file, sha256: sha256, in: parts)
+                } else if parts[inset.file] == nil {
+                    throw IntegrityError.missingPart(inset.file)
+                }
             }
-            for inset in capture.insets where parts[inset.file] == nil {
-                throw IntegrityError.missingPart(inset.file)
-            }
+        }
+    }
+
+    nonisolated private func verifyPart(file: String, sha256: String,
+                                        in parts: [String: Data]) throws {
+        guard let bytes = parts[file] else {
+            throw IntegrityError.missingPart(file)
+        }
+        guard Self.sha256Hex(bytes) == sha256 else {
+            throw IntegrityError.mismatch(file)
         }
     }
 

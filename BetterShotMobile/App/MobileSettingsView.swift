@@ -2,7 +2,8 @@ import SwiftUI
 
 /// Settings for the mobile Agent Toolkit and deck delivery. The relay URL
 /// is generic and user-configured at runtime; no addresses, hosts, or
-/// tokens are hardcoded.
+/// tokens are hardcoded. The paired bearer token is kept only in the
+/// device Keychain, never in UserDefaults.
 struct MobileSettingsView: View {
     @Environment(\.dismiss) private var dismiss
 
@@ -12,7 +13,11 @@ struct MobileSettingsView: View {
     @AppStorage(MobileAgentPreferences.autoRedactKey) private var autoRedact = true
     @AppStorage(MobileAgentPreferences.pencilOnlyKey) private var pencilOnlyDefault = true
     @AppStorage(MobileAgentPreferences.relayURLKey) private var relayURL = ""
-    @AppStorage(MobileAgentPreferences.relayTokenKey) private var relayToken = ""
+    @AppStorage(MobileAgentPreferences.deckTLSKey) private var deckTLS = false
+    /// Keychain-backed; @State seeds once from the Keychain and every
+    /// edit stores straight back into it.
+    @State private var relayToken = MobileAgentPreferences.pairedBearerToken ?? ""
+    @State private var tokenSaveFailed = false
     @State private var target: AgentToolkitSettings.Target = MobileAgentPreferences.loadTarget()
 
     var body: some View {
@@ -41,7 +46,22 @@ struct MobileSettingsView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                     SecureField("Bearer token", text: $relayToken)
-                    Text("Leave empty to use Bonjour decks on the local network.")
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .onChange(of: relayToken) { _, newValue in
+                            tokenSaveFailed = !MobileAgentPreferences.storePairedToken(newValue)
+                        }
+                    if tokenSaveFailed {
+                        Text("The Keychain refused the token; it was not saved.")
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    } else {
+                        Text("Stored only in this device's Keychain. Leave empty to use unauthenticated Bonjour decks on the local network.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    Toggle("Prefer TLS for Decks", isOn: $deckTLS)
+                    Text("On when your deck receiver listens for TLS connections.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }

@@ -10,9 +10,13 @@ Version 0.1.0 (1). iOS 17 or later.
 
 Open the app and the newest screenshots are already there. The reel reads
 photo library metadata only, so it appears immediately; nothing is ever
-written back to your library. Tap screenshots to select them in order
-(`1`, `2`, `3` badges), watch the live savings pill (`11.4 MB → 310 KB · -97%`)
-as the compact Agent Toolkit copy is prepared, and pick the target agent
+written back to your library. The photo library is observed live, so new
+screenshots and deletions surface on their own, and a manual refresh is
+always one tap away. Limited photo access shows a clear banner instead of
+quietly hiding screenshots, and denied access opens a recovery path
+straight to Settings. Tap screenshots to select them in order (`1`, `2`,
+`3` badges), watch the live savings pill (`11.4 MB → 310 KB · -97%`) as
+the compact Agent Toolkit copy is prepared, and pick the target agent
 (Generic AI, Claude, Codex, Gemini, Custom) from the top bar.
 
 ## Markup studio
@@ -24,27 +28,41 @@ Push **Markup** to open the newest or first-selected screenshot.
 - **Smart shapes**: arrows, circles, and redaction boxes, captured as
   vectors and rendered at full resolution on export.
 - **Voice pins**: press the microphone and talk while you circle. Speech
-  is transcribed on device — SpeechAnalyzer on iOS 26, with an
-  SFSpeechRecognizer fallback that requires on-device recognition — and the
-  numbered pin lands on the centroid of your newest stroke. Each pin gets
-  a 2x cropped detail inset so small interface text stays legible after the
-  long-edge cap.
+  is transcribed on device by `SFSpeechRecognizer` with on-device
+  recognition required, and every Objective-C audio and speech callback
+  runs in a `nonisolated` wrapper so none inherits MainActor isolation.
+  The numbered pin lands on the centroid of your newest stroke. Each pin
+  gets a 2x cropped detail inset so small interface text stays legible
+  after the long-edge cap.
 - **Auto-redaction**: before any compression, Vision OCR scans the capture
-  for API keys, tokens, emails, and phone numbers, and covers every match
-  with a solid box. Solid coverage, not blur: blur can bleed the edges of
-  short strings.
+  for API keys, tokens, emails, and phone numbers, and covers the whole
+  matched line with a padded solid box. Solid coverage, not blur: blur can
+  bleed the edges of short strings. Redaction fails closed — if the scan
+  cannot be verified, the export stops instead of sharing unredacted
+  pixels.
 
 ## Delivery
 
+Copy, Share, and Send all run the same export pipeline, so redaction,
+metadata stripping, voice pins, and detail insets apply to every route —
+the share sheet never carries raw composed pixels. Delivery chrome adapts
+to width and Dynamic Type: the primary action always fits and secondaries
+never crowd, with touch targets of at least 44 pt.
+
 - **Copy Bundle** writes a multi-item pasteboard bundle: compressed image
-  parts, detail insets after their parent image, and a structured Markdown
-  summary with numbered voice pin transcripts and OCR text. Paste it
-  straight into any AI chat or editor.
-- **Share** opens the iOS share sheet.
+  parts, every ordered tile of tall scroll captures, detail insets after
+  their parent image, and a structured Markdown summary with numbered
+  voice pin transcripts and OCR text. Paste it straight into any AI chat
+  or editor.
+- **Share** opens the iOS share sheet with the exact prepared parts.
 - **Send** finds BetterShot decks on the local network through Bonjour
-  (`_bettershot-deck._tcp`) and posts the exact `manifest.json` + sha256
-  `/v1/batch` wire contract, or sends to a generic relay endpoint you
-  configure in Settings.
+  (`_bettershot-deck._tcp`) and posts the exact `manifest.json` wire
+  contract — every tile and every detail inset carries its own sha256,
+  verified before the first byte leaves the phone — or sends to a
+  generic relay endpoint you configure in Settings. A paired bearer token
+  authenticates both routes from the device Keychain, decks can prefer
+  TLS, and every response read is bounded by an explicit timeout so a
+  silent receiver can never hang a send.
 
 The Action Button, Control Center, and Back Tap can all open the reel
 through the BetterShot shortcut.
@@ -54,10 +72,14 @@ through the BetterShot shortcut.
 The reel's copies come from the same Agent Toolkit as the Mac app:
 metadata stripped (EXIF, GPS, XMP dropped), long edge capped (default
 1568 px), smallest exact-size encoding wins, tall captures tiled with an
-explicit truncation count. Originals are never modified.
+explicit truncation count. Every tile ships — nothing is dropped to the
+first slice — and originals are never modified.
 
 Everything runs on device: OCR, redaction, and speech recognition. The
 only network traffic is the batch you explicitly send to a deck or relay.
+The paired bearer token lives only in this device's Keychain, and the app
+declares its privacy surface in `PrivacyInfo.xcprivacy`: no tracking, no
+collection, UserDefaults as the only required-reason API.
 
 ## Building
 

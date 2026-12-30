@@ -5,7 +5,9 @@ import UIKit
 /// The instant reel: newest screenshots first, ordered multi-select badges,
 /// the live Agent Toolkit savings pill, the target agent selector, and
 /// one-tap delivery. Metadata loads without image bytes, so the reel is
-/// on screen the moment the app opens.
+/// on screen the moment the app opens. Delivery chrome adapts to width
+/// and Dynamic Type: the primary action always fits, secondaries never
+/// crowd, and every touch target stays at least 44 pt.
 struct ScreenshotReelView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var store = ScreenshotLibraryStore()
@@ -19,13 +21,17 @@ struct ScreenshotReelView: View {
     @State private var deckSubject: MobileBatchExporter.ExportedBatch?
     @State private var notice: String?
 
+    // Live Settings values: every export reads these at export time, so a
+    // toggle in Settings reaches the very next delivery without a relaunch.
+    @AppStorage(AgentToolkitSettings.includeMetadataKey) private var includeMetadata = true
+
     var body: some View {
         content
             .task { await store.loadLatest() }
             .task(id: store.orderedSelection) { await refreshSavings() }
             .sheet(item: $studioSubject) { screenshot in
-                MarkupStudioView(screenshot: screenshot, target: target) {
-                    Task { await store.loadLatest() }
+                MarkupStudioView(screenshot: screenshot) {
+                    Task { await store.refresh() }
                 }
             }
             .sheet(isPresented: $sharePresented) {
@@ -43,10 +49,27 @@ struct ScreenshotReelView: View {
 
     @ViewBuilder
     private var content: some View {
-        if store.screenshots.isEmpty {
+        if store.authorization == .denied || store.authorization == .restricted {
+            accessRecovery
+        } else if store.screenshots.isEmpty {
             emptyState
         } else {
             reel
+        }
+    }
+
+    /// Denied or restricted photo access gets a real recovery path, never a
+    /// misleading empty screenshot state.
+    private var accessRecovery: some View {
+        ContentUnavailableView {
+            Label("Photos Access Needed", systemImage: "lock.shield")
+        } description: {
+            Text("BetterShot Mobile needs Photos access to show your screenshot reel. Nothing is ever written back to your library.")
+        } actions: {
+            Button("Open Settings") {
+                openSettings()
+            }
+            .buttonStyle(.borderedProminent)
         }
     }
 
@@ -55,12 +78,22 @@ struct ScreenshotReelView: View {
             Label("No Screenshots", systemImage: "photo.stack")
         } description: {
             Text("Take a screenshot and it appears here instantly. Photos access stays on device.")
+        } actions: {
+            Button {
+                Task { await store.loadLatest() }
+            } label: {
+                Label("Refresh", systemImage: "arrow.clockwise")
+            }
+            .buttonStyle(.bordered)
         }
     }
 
     private var reel: some View {
         VStack(spacing: 12) {
             targetBar
+            if store.authorization == .limited {
+                limitedBanner
+            }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 12) {
                     ForEach(store.screenshots) { screenshot in
@@ -102,6 +135,13 @@ struct ScreenshotReelView: View {
                 preparedKey = []
             }
             Spacer()
+            Button {
+                Task { await store.refresh() }
+            } label: {
+                Image(systemName: "arrow.clockwise")
+            }
+            .accessibilityLabel("Refresh screenshots")
+            .frame(minWidth: 44, minHeight: 44)
             if !store.orderedSelection.isEmpty {
                 Button("Clear") {
                     store.clearSelection()
@@ -112,39 +152,118 @@ struct ScreenshotReelView: View {
         .padding(.horizontal)
     }
 
+    /// A clear banner for limited photo access, with the recovery path one
+    /// tap away.
+    private var limitedBanner: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "photo.badge.checkmark")
+                .foregroundStyle(.secondary)
+            Text("Limited Photos access: only screenshots you selected appear.")
+                .font(.footnote)
+            Spacer()
+            Button("Open Settings") {
+                openSettings()
+            }
+            .font(.footnote.weight(.semibold))
+        }
+        .padding(.horizontal)
+        .accessibilityElement(children: .combine)
+    }
+
+    // MARK: Delivery
+
+    /// Adaptive delivery chrome: the full labeled bar when it fits, and a
+    /// stacked layout — primary full-width CTA plus a compact secondary
+    /// menu — when width or Dynamic Type crowds it. Touch targets stay at
+    /// 44 pt minimum either way.
     private var deliveryBar: some View {
+        ViewThatFits(in: .horizontal) {
+            compactDeliveryBar
+            stackedDeliveryBar
+        }
+        .padding(.horizontal)
+    }
+
+    private var compactDeliveryBar: some View {
         HStack(spacing: 12) {
-            Button {
-                Task { await copyBundle() }
-            } label: {
-                Label("Copy Bundle", systemImage: "doc.on.doc")
-            }
-            .disabled(store.orderedSelection.isEmpty || preparing)
-
-            Button {
-                Task { await presentShare() }
-            } label: {
-                Label("Share", systemImage: "square.and.arrow.up")
-            }
-            .disabled(store.orderedSelection.isEmpty || preparing)
-
-            Button {
-                Task { await presentDeckSend() }
-            } label: {
-                Label("Send", systemImage: "macbook.and.iphone")
-            }
-            .disabled(store.orderedSelection.isEmpty || preparing)
-
-            Button {
-                studioSubject = store.selected.first ?? store.screenshots.first
-            } label: {
-                Label("Markup", systemImage: "pencil.tip")
-            }
-            .disabled(store.screenshots.isEmpty)
+            copyButton
+            shareButton
+            sendButton
+            markupButton
         }
         .buttonStyle(.bordered)
         .controlSize(.large)
-        .padding(.horizontal)
+    }
+
+    private var stackedDeliveryBar: some View {
+        VStack(spacing: 10) {
+            copyButton
+                .frame(maxWidth: .infinity)
+            Menu {
+                Button {
+                    Task { await presentShare() }
+                } label: {
+                    Label("Share", systemImage: "square.and.arrow.up")
+                }
+                Button {
+                    Task { await presentDeckSend() }
+                } label: {
+                    Label("Send", systemImage: "macbook.and.iphone")
+                }
+                Button {
+                    studioSubject = store.selected.first ?? store.screenshots.first
+                } label: {
+                    Label("Markup", systemImage: "pencil.tip")
+                }
+            } label: {
+                Label("More Actions", systemImage: "ellipsis.circle")
+                    .frame(maxWidth: .infinity)
+            }
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.large)
+    }
+
+    private var copyButton: some View {
+        Button {
+            Task { await copyBundle() }
+        } label: {
+            Label("Copy Bundle", systemImage: "doc.on.doc")
+        }
+        .disabled(store.orderedSelection.isEmpty || preparing)
+    }
+
+    private var shareButton: some View {
+        Button {
+            Task { await presentShare() }
+        } label: {
+            Label("Share", systemImage: "square.and.arrow.up")
+        }
+        .disabled(store.orderedSelection.isEmpty || preparing)
+    }
+
+    private var sendButton: some View {
+        Button {
+            Task { await presentDeckSend() }
+        } label: {
+            Label("Send", systemImage: "macbook.and.iphone")
+        }
+        .disabled(store.orderedSelection.isEmpty || preparing)
+    }
+
+    private var markupButton: some View {
+        Button {
+            studioSubject = store.selected.first ?? store.screenshots.first
+        } label: {
+            Label("Markup", systemImage: "pencil.tip")
+        }
+        .disabled(store.screenshots.isEmpty)
+    }
+
+    private func openSettings() {
+        if let url = URL(string: UIApplication.openSettingsURLString) {
+            UIApplication.shared.open(url)
+        }
     }
 
     private func savingsPill(_ savings: DeckAgentSavings) -> some View {
@@ -187,6 +306,8 @@ struct ScreenshotReelView: View {
         return "\(DeckAgentSavings.compactSizeText(savings.originalBytes)) → \(summary)"
     }
 
+    /// The prepared batch's images as share items, so the share sheet
+    /// carries exactly what Copy and Send carry.
     private func shareItems() -> [Any] {
         var items: [Any] = []
         if let prepared {
@@ -203,25 +324,31 @@ struct ScreenshotReelView: View {
         return items
     }
 
-    /// Prepares (or reuses) the compact batch for the current selection.
-    private func currentBatch() async -> MobileBatchExporter.ExportedBatch? {
+    /// Prepares (or reuses) the compact batch for the current selection,
+    /// with every live preference applied. Redaction failures propagate:
+    /// the batch is never built unredacted.
+    private func currentBatch() async throws -> MobileBatchExporter.ExportedBatch? {
         if let prepared, preparedKey == store.orderedSelection {
             return prepared
         }
         guard !store.orderedSelection.isEmpty else { return nil }
+        let options = MobileAgentPreferences.ExportOptions.live()
         var inputs: [MobileBatchExporter.Input] = []
         for screenshot in store.selected {
             guard let data = await store.imageData(for: screenshot),
                   let image = UIImage(data: data) else { continue }
             inputs.append(MobileBatchExporter.Input(
                 id: screenshot.id, image: image, originalBytes: data.count,
-                pins: [], redact: true, includeOCR: true))
+                pins: [], redact: options.autoRedact, includeOCR: options.includeOCR))
         }
-        guard let batch = await MobileBatchExporter.export(inputs, target: target) else { return nil }
+        guard let batch = try await MobileBatchExporter.export(inputs, target: target, options: options) else { return nil }
         prepared = batch
         preparedKey = store.orderedSelection
         return batch
     }
+
+    /// The shared failure copy for a fail-closed redaction stop.
+    private static let redactionNotice = "Auto-redaction failed; nothing was exported"
 
     private func refreshSavings() async {
         guard !store.orderedSelection.isEmpty else {
@@ -230,43 +357,70 @@ struct ScreenshotReelView: View {
         }
         preparing = true
         defer { preparing = false }
-        if let batch = await currentBatch() {
-            savings = DeckAgentSavings(
-                urls: store.orderedSelection.map { URL(fileURLWithPath: $0) },
-                originalBytes: batch.originalBytes,
-                compactBytes: batch.compactBytes)
+        do {
+            if let batch = try await currentBatch() {
+                savings = DeckAgentSavings(
+                    urls: store.orderedSelection.map { URL(fileURLWithPath: $0) },
+                    originalBytes: batch.originalBytes,
+                    compactBytes: batch.compactBytes)
+            } else {
+                savings = nil
+            }
+        } catch is MobileSmartRedactor.RedactionError {
+            savings = nil
+            notice = Self.redactionNotice
+        } catch {
+            savings = nil
         }
     }
 
     private func copyBundle() async {
         preparing = true
         defer { preparing = false }
-        guard let batch = await currentBatch() else {
-            notice = "Copy needs a selection"
-            return
+        do {
+            guard let batch = try await currentBatch() else {
+                notice = "Copy needs a selection"
+                return
+            }
+            let written = AgentCaptureBatch.write(batch.pasteItems, metadata: includeMetadata)
+            notice = written ? "AI bundle copied" : "Copy failed"
+        } catch is MobileSmartRedactor.RedactionError {
+            notice = Self.redactionNotice
+        } catch {
+            notice = "Copy failed"
         }
-        let written = AgentCaptureBatch.write(batch.pasteItems, metadata: true)
-        notice = written ? "AI bundle copied" : "Copy failed"
     }
 
     private func presentShare() async {
         preparing = true
         defer { preparing = false }
-        guard await currentBatch() != nil else {
-            notice = "Share needs a selection"
-            return
+        do {
+            guard try await currentBatch() != nil else {
+                notice = "Share needs a selection"
+                return
+            }
+            sharePresented = true
+        } catch is MobileSmartRedactor.RedactionError {
+            notice = Self.redactionNotice
+        } catch {
+            notice = "Share failed"
         }
-        sharePresented = true
     }
 
     private func presentDeckSend() async {
         preparing = true
         defer { preparing = false }
-        guard let batch = await currentBatch() else {
-            notice = "Send needs a selection"
-            return
+        do {
+            guard let batch = try await currentBatch() else {
+                notice = "Send needs a selection"
+                return
+            }
+            deckSubject = batch
+        } catch is MobileSmartRedactor.RedactionError {
+            notice = Self.redactionNotice
+        } catch {
+            notice = "Send failed"
         }
-        deckSubject = batch
     }
 }
 

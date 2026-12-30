@@ -23,6 +23,12 @@ PROJECT = "BetterShotMobile/project.yml"
 DECK_SENDER = "BetterShotMobile/App/MacDeckSender.swift"
 RECORDER = "BetterShotMobile/App/VoicePinRecorder.swift"
 CANVAS = "BetterShotMobile/App/PencilCanvasRepresentable.swift"
+LIBRARY_STORE = "BetterShotMobile/App/ScreenshotLibraryStore.swift"
+KEYCHAIN = "BetterShotMobile/App/MobileKeychain.swift"
+APPICON = "BetterShotMobile/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png"
+APPICON_CONTENTS = "BetterShotMobile/Resources/Assets.xcassets/AppIcon.appiconset/Contents.json"
+ASSETS_CONTENTS = "BetterShotMobile/Resources/Assets.xcassets/Contents.json"
+PRIVACY_MANIFEST = "BetterShotMobile/Resources/PrivacyInfo.xcprivacy"
 INFO_KEYS = [
     "NSPhotoLibraryUsageDescription",
     "NSMicrophoneUsageDescription",
@@ -108,11 +114,51 @@ def main(root):
         if f"nonisolated private static func {wrapper}(" not in recorder_text:
             problems.append(f"{RECORDER}: {wrapper} must be nonisolated")
 
-    # Deck wire contract: service type, endpoints, manifest, sha256.
+    # Deck wire contract: service type, endpoints, manifest, sha256, and a
+    # bounded response read with an explicit timeout.
     sender_text = (root / DECK_SENDER).read_text()
-    for needed in [BONJOUR_SERVICE, "/v1/batch", "manifest.json", "sha256", "verify(parts"]:
+    for needed in [BONJOUR_SERVICE, "/v1/batch", "manifest.json", "sha256", "verify(parts",
+                   "readTimeout", "DeckSendError.timeout", "MobileAgentPreferences.pairedBearerToken"]:
         if needed not in sender_text:
             problems.append(f"{DECK_SENDER}: missing {needed}")
+
+    # The bearer token lives in the Keychain, never in @AppStorage.
+    for path in sorted(APP_SWIFT_ROOT.rglob("*.swift")):
+        if "@AppStorage(MobileAgentPreferences.relayTokenKey)" in path.read_text():
+            problems.append(f"{path.relative_to(root)}: bearer token must stay Keychain-only")
+    keychain_text = (root / KEYCHAIN).read_text()
+    for needed in ["kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly", "kSecClassGenericPassword"]:
+        if needed not in keychain_text:
+            problems.append(f"{KEYCHAIN}: missing {needed}")
+
+    # The photo library is observed live and denied access gets recovery.
+    store_text = (root / LIBRARY_STORE).read_text()
+    for needed in ["PHPhotoLibraryChangeObserver", "photoLibraryDidChange", "PHPhotoLibrary.authorizationStatus"]:
+        if needed not in store_text:
+            problems.append(f"{LIBRARY_STORE}: missing {needed}")
+
+    # App icon and privacy manifest: wired, present, and correctly shaped.
+    if "path: Resources" not in project:
+        problems.append(f"{PROJECT}: missing Resources source")
+    if "ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon" not in project:
+        problems.append(f"{PROJECT}: missing ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon")
+    for needed, relative in [(APPICON, APPICON), (APPICON_CONTENTS, APPICON_CONTENTS),
+                             (ASSETS_CONTENTS, ASSETS_CONTENTS), (PRIVACY_MANIFEST, PRIVACY_MANIFEST)]:
+        if not (root / needed).is_file():
+            problems.append(f"{relative}: missing file")
+    if (root / APPICON).is_file():
+        header = (root / APPICON).read_bytes()[:26]
+        if header[:8] != b"\x89PNG\r\n\x1a\n":
+            problems.append(f"{APPICON}: not a PNG")
+        elif header[16:26] != bytes([0, 0, 4, 0, 0, 0, 4, 0, 8, 2]):
+            problems.append(f"{APPICON}: must be 1024x1024 8-bit truecolor RGB with no alpha")
+    if (root / APPICON_CONTENTS).is_file() and '"size" : "1024x1024"' not in (root / APPICON_CONTENTS).read_text():
+        problems.append(f"{APPICON_CONTENTS}: missing the universal 1024x1024 single-size entry")
+    if (root / PRIVACY_MANIFEST).is_file():
+        privacy_text = (root / PRIVACY_MANIFEST).read_text()
+        for needed in ["NSPrivacyTracking", "NSPrivacyAccessedAPICategoryUserDefaults", "CA92.1"]:
+            if needed not in privacy_text:
+                problems.append(f"{PRIVACY_MANIFEST}: missing {needed}")
 
     for problem in problems:
         print(problem)

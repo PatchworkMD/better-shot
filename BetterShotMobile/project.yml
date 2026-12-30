@@ -21,6 +21,7 @@ targets:
       # The iOS app shares the portable Agent Toolkit with the Mac app:
       # one checkout, zero duplication.
       - path: App
+      - path: Resources
       - path: ../Sources/AgentToolkit
     settings:
       base:
@@ -32,6 +33,7 @@ targets:
         CODE_SIGN_STYLE: Automatic
         SUPPORTS_MACCATALYST: false
         LD_RUNPATH_SEARCH_PATHS: "@executable_path/Frameworks"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     info:
       path: Info.plist
       properties:

@@ -2,6 +2,12 @@ import SwiftUI
 
 @main
 struct BetterShotMobileApp: App {
+    init() {
+        // A pre-Keychain build may have left the bearer token in
+        // UserDefaults; move it once and purge the plaintext copy.
+        MobileAgentPreferences.migrateLegacyBearerToken()
+    }
+
     var body: some Scene {
         WindowGroup {
             RootView()

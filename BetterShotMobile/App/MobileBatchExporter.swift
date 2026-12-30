@@ -3,11 +3,12 @@ import UIKit
 
 /// Builds a deliverable mobile batch: compact Agent Toolkit parts for each
 /// capture, numbered Voice Pins with 2x detail insets, optional on-device
-/// OCR, and auto-redaction applied before any encoding. The finished batch
-/// feeds the pasteboard writer, the share sheet, and the deck sender, and
-/// its manifest verifies every part's sha256 before anything is sent.
-/// Encoding runs off the main actor so preparing a large selection never
-/// hitches the reel.
+/// OCR, and auto-redaction applied before any encoding. Redaction fails
+/// closed: if Vision cannot verify its scan, the export throws instead of
+/// shipping unredacted pixels. The finished batch feeds the pasteboard
+/// writer, the share sheet, and the deck sender, and its manifest verifies
+/// every part's sha256 before anything is sent. Encoding runs off the main
+/// actor so preparing a large selection never hitches the reel.
 enum MobileBatchExporter {
     struct Input {
         let id: String
@@ -29,7 +30,8 @@ enum MobileBatchExporter {
         let captures: [ExportedCapture]
         let originalBytes: Int
         let compactBytes: Int
-        /// Part file name to part bytes: parent images and insets.
+        /// Part file name to part bytes: every tile of every capture plus
+        /// its insets.
         let images: [String: Data]
         /// Items ready for the shared multi-item pasteboard writer.
         let pasteItems: [AgentCaptureBatch.Item]
@@ -39,10 +41,13 @@ enum MobileBatchExporter {
     }
 
     /// Encodes the whole batch in input order. Order is the paste order and
-    /// the deck order.
+    /// the deck order. Every ordered tile of a tall capture becomes a part
+    /// file — nothing is dropped to `.first` — and every tile and inset is
+    /// hashed into the manifest.
     static func export(_ inputs: [Input], target: AgentToolkitSettings.Target,
-                       longEdge: Int = AgentToolkitSettings.defaultLongEdge) async -> ExportedBatch? {
+                       options: MobileAgentPreferences.ExportOptions) async throws -> ExportedBatch? {
         guard !inputs.isEmpty else { return nil }
+        let longEdge = options.longEdge
 
         var captures: [ExportedCapture] = []
         var manifestCaptures: [MobileBatchManifest.Capture] = []
@@ -54,20 +59,34 @@ enum MobileBatchExporter {
         for (index, input) in inputs.enumerated() {
             let tag = String(format: "cap-%02d", index + 1)
 
-            // Auto-redaction runs on the raw pixels before any lossy step.
+            // Auto-redaction runs on the raw pixels before any lossy step,
+            // and fails closed: a detection failure stops the export.
             var working = input.image
             if input.redact, let cgImage = working.cgImage {
-                let secretLines = (try? MobileSmartRedactor.detectSecretLines(in: cgImage)) ?? []
-                if !secretLines.isEmpty {
-                    working = Self.applyingRedactions(working, redactions(in: secretLines))
+                let covers = try MobileSmartRedactor.safeRedactions {
+                    try MobileSmartRedactor.detectSecretLines(in: cgImage)
+                }
+                if !covers.isEmpty {
+                    working = Self.applyingRedactions(working, covers)
                 }
             }
 
             guard let sourceData = working.jpegData(compressionQuality: 0.95) ?? working.pngData(),
                   let result = try? AgentImageEncoder.encode(sourceData, longEdge: longEdge, target: target),
-                  let parent = result.parts.first else { continue }
+                  let firstTile = result.parts.first else { continue }
 
-            let parentFile = "\(tag).\(Self.fileExtension(for: parent.type))"
+            // Every ordered tile becomes a part file: the first keeps the
+            // capture's own name, later tiles append their index, so tall
+            // scroll captures never lose content to `.first`.
+            var tileEntries: [(part: AgentImageEncoder.Part, file: String)] = []
+            for (partIndex, part) in result.parts.enumerated() {
+                let file = partIndex == 0
+                    ? "\(tag).\(Self.fileExtension(for: part.type))"
+                    : String(format: "%@-tile-%02d.%@", tag, partIndex + 1,
+                             Self.fileExtension(for: part.type))
+                tileEntries.append((part, file))
+            }
+            let parentFile = tileEntries[0].file
             let pixelsWide = working.cgImage?.width ?? Int(working.size.width)
             let pixelsHigh = working.cgImage?.height ?? Int(working.size.height)
 
@@ -83,17 +102,20 @@ enum MobileBatchExporter {
                       let cropResult = try? AgentImageEncoder.encode(cropData, longEdge: nil, target: target),
                       let cropPart = cropResult.parts.first else { continue }
                 let insetFile = String(format: "%@-inset-%02d.%@",
-                                       tag, pin.n, Self.fileExtension(for: cropPart.type))
+                                        tag, pin.n, Self.fileExtension(for: cropPart.type))
                 insetParts.append(cropPart)
                 insets.append(MobileBatchManifest.Inset(forPin: pin.n, rect: insetRect.values,
-                                                        scale: 2, file: insetFile))
+                                                        scale: 2, file: insetFile,
+                                                        codec: Self.codecName(for: cropPart.type),
+                                                        bytes: cropPart.bytes.count,
+                                                        sha256: MobileBatchManifest.sha256Hex(cropPart.bytes)))
             }
 
             // Markdown context: OCR summary first, then numbered pins in
             // speaking order.
             var lines: [String] = []
             if input.includeOCR {
-                let recognized = (try? AgentOCRRecognizer.recognize(parent.bytes)) ?? ""
+                let recognized = (try? AgentOCRRecognizer.recognize(firstTile.bytes)) ?? ""
                 if !recognized.isEmpty { lines.append(recognized) }
             }
             for pin in input.pins where !pin.text.isEmpty {
@@ -103,8 +125,12 @@ enum MobileBatchExporter {
 
             var orderedParts = result.parts
             orderedParts.append(contentsOf: insetParts)
-            for (part, file) in [(parent, parentFile)] + Array(zip(insetParts, insets.map(\.file))) {
-                images[file] = part.bytes
+            for entry in tileEntries {
+                images[entry.file] = entry.part.bytes
+                totalCompact += entry.part.bytes.count
+            }
+            for (part, inset) in zip(insetParts, insets) {
+                images[inset.file] = part.bytes
                 totalCompact += part.bytes.count
             }
             totalOriginal += input.originalBytes
@@ -117,12 +143,18 @@ enum MobileBatchExporter {
             let manifestCapture = MobileBatchManifest.Capture(
                 id: tag,
                 file: parentFile,
-                codec: Self.codecName(for: parent.type),
+                codec: Self.codecName(for: firstTile.type),
                 width: pixelsWide,
                 height: pixelsHigh,
-                bytes: parent.bytes.count,
-                sha256: MobileBatchManifest.sha256Hex(parent.bytes),
+                bytes: firstTile.bytes.count,
+                sha256: MobileBatchManifest.sha256Hex(firstTile.bytes),
                 longEdge: longEdge,
+                tiles: tileEntries.map { entry in
+                    MobileBatchManifest.Tile(file: entry.file,
+                                             codec: Self.codecName(for: entry.part.type),
+                                             bytes: entry.part.bytes.count,
+                                             sha256: MobileBatchManifest.sha256Hex(entry.part.bytes))
+                },
                 pins: input.pins.map { MobileBatchManifest.Pin(n: $0.n, x: $0.x, y: $0.y, text: $0.text) },
                 insets: insets)
             manifestCaptures.append(manifestCapture)
@@ -134,7 +166,7 @@ enum MobileBatchExporter {
 
         guard !manifestCaptures.isEmpty else { return nil }
         let manifest = MobileBatchManifest(device: MobileBatchManifest.deviceName(),
-                                           captures: manifestCaptures)
+                                            captures: manifestCaptures)
         return ExportedBatch(manifest: manifest, captures: captures,
                              originalBytes: totalOriginal, compactBytes: totalCompact,
                              images: images, pasteItems: pasteItems)
@@ -142,17 +174,11 @@ enum MobileBatchExporter {
 }
 
 extension MobileBatchExporter {
-    /// Redaction rects from recognized secret lines, converted into the
-    /// renderer's rect type.
-    nonisolated static func redactions(in lines: [MobileSmartRedactor.TextLine]) -> [MobileSmartRedactor.Redaction] {
-        MobileSmartRedactor.redactions(in: lines)
-    }
-
     /// Draws solid boxes over every secret before the first lossy encode.
     /// Solid coverage instead of blur: a blur can bleed recognizable edges
     /// of short strings, and redaction must never leak.
     nonisolated static func applyingRedactions(_ image: UIImage,
-                                               _ redactions: [MobileSmartRedactor.Redaction]) -> UIImage {
+                                                _ redactions: [MobileSmartRedactor.Redaction]) -> UIImage {
         guard !redactions.isEmpty else { return image }
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1

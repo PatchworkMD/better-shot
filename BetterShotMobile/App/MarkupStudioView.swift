@@ -7,26 +7,31 @@ import UIKit
 /// policy, smart arrow, circle, and redaction shape tools, spatial voice
 /// pins numbered in speaking order (each carrying a 2x detail inset), and
 /// one-tap delivery of the finished capture. Direct manipulation, no
-/// modal dialogs; every touch target is at least 44 pt.
+/// modal dialogs; every touch target is at least 44 pt. Delivery goes
+/// through the same exporter pipeline every time — Copy, Share, and Send —
+/// so redaction, metadata stripping, and insets always apply.
 struct MarkupStudioView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let screenshot: ScreenshotLibraryStore.Screenshot
-    let target: AgentToolkitSettings.Target
     var onChange: (() -> Void)? = nil
 
     @State private var drawing = PKDrawing()
     @State private var annotations: [MarkupAnnotations.Shape] = []
     @State private var tool: MarkupTool = .pen
     @State private var penColor: PenColor = .red
-    @State private var pencilOnly = true
+    /// Live from Settings: pencil-only inking keeps palms off the canvas.
+    @AppStorage(MobileAgentPreferences.pencilOnlyKey) private var pencilOnly = true
     @State private var pins: [VoicePin] = []
     @StateObject private var recorder = VoicePinRecorder()
     @State private var subjectImage: UIImage?
     @State private var lastStrokeCentroid: CGPoint?
     @State private var preparing = false
     @State private var sharePresented = false
+    /// The batch prepared for the share sheet; the sheet presents its
+    /// images, never raw composed pixels.
+    @State private var shareBatch: MobileBatchExporter.ExportedBatch?
     @State private var deckBatch: MobileBatchExporter.ExportedBatch?
     @State private var notice: String?
 
@@ -235,33 +240,79 @@ struct MarkupStudioView: View {
 
     // MARK: Delivery
 
+    /// Adaptive delivery chrome: the full labeled bar when it fits, and a
+    /// stacked layout — primary full-width CTA plus a compact secondary
+    /// menu — when width or Dynamic Type crowds it. Touch targets stay at
+    /// 44 pt minimum either way.
     private var deliveryBar: some View {
+        ViewThatFits(in: .horizontal) {
+            compactDeliveryBar
+            stackedDeliveryBar
+        }
+        .padding(.horizontal)
+        .padding(.vertical, 8)
+    }
+
+    private var compactDeliveryBar: some View {
         HStack(spacing: 12) {
-            Button {
-                Task { await copyBundle() }
-            } label: {
-                Label("Copy Bundle", systemImage: "doc.on.doc")
-            }
-            .disabled(preparing)
-
-            Button {
-                sharePresented = true
-            } label: {
-                Label("Share", systemImage: "square.and.arrow.up")
-            }
-            .disabled(pins.isEmpty && annotations.isEmpty && drawing.strokes.isEmpty)
-
-            Button {
-                Task { await presentDeckSend() }
-            } label: {
-                Label("Send", systemImage: "macbook.and.iphone")
-            }
-            .disabled(preparing)
+            copyButton
+            shareButton
+            sendButton
         }
         .buttonStyle(.bordered)
         .controlSize(.large)
-        .padding(.horizontal)
-        .padding(.vertical, 8)
+    }
+
+    private var stackedDeliveryBar: some View {
+        VStack(spacing: 10) {
+            copyButton
+                .frame(maxWidth: .infinity)
+            Menu {
+                Button {
+                    Task { await presentShare() }
+                } label: {
+                    Label("Share", systemImage: "square.and.arrow.up")
+                }
+                Button {
+                    Task { await presentDeckSend() }
+                } label: {
+                    Label("Send", systemImage: "macbook.and.iphone")
+                }
+            } label: {
+                Label("More Actions", systemImage: "ellipsis.circle")
+                    .frame(maxWidth: .infinity)
+            }
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.large)
+    }
+
+    private var copyButton: some View {
+        Button {
+            Task { await copyBundle() }
+        } label: {
+            Label("Copy Bundle", systemImage: "doc.on.doc")
+        }
+        .disabled(preparing || subjectImage == nil)
+    }
+
+    private var shareButton: some View {
+        Button {
+            Task { await presentShare() }
+        } label: {
+            Label("Share", systemImage: "square.and.arrow.up")
+        }
+        .disabled(preparing || subjectImage == nil
+                  || (pins.isEmpty && annotations.isEmpty && drawing.strokes.isEmpty))
+    }
+
+    private var sendButton: some View {
+        Button {
+            Task { await presentDeckSend() }
+        } label: {
+            Label("Send", systemImage: "macbook.and.iphone")
+        }
+        .disabled(preparing || subjectImage == nil)
     }
 
     private func noticeView(_ text: String) -> some View {
@@ -344,43 +395,97 @@ struct MarkupStudioView: View {
         }
     }
 
-    private func exportBatch() async -> MobileBatchExporter.ExportedBatch? {
+    /// The single delivery pipeline: live target, live preferences, redacted
+    /// and inset through `MobileBatchExporter`. Throws when redaction
+    /// cannot be verified, so nothing leaves unredacted.
+    private func exportBatch() async throws -> MobileBatchExporter.ExportedBatch? {
         guard let subjectImage else { return nil }
+        let options = MobileAgentPreferences.ExportOptions.live()
         let composed = compose(image: subjectImage)
         let input = MobileBatchExporter.Input(
             id: screenshot.id,
             image: composed,
             originalBytes: composed.jpegData(compressionQuality: 0.95)?.count ?? 0,
             pins: pins,
-            redact: true,
-            includeOCR: true)
-        return await MobileBatchExporter.export([input], target: target)
+            redact: options.autoRedact,
+            includeOCR: options.includeOCR)
+        return try await MobileBatchExporter.export([input],
+                                                    target: MobileAgentPreferences.loadTarget(),
+                                                    options: options)
     }
+
+    /// The shared failure copy for a fail-closed redaction stop.
+    private static let redactionNotice = "Auto-redaction failed; nothing was exported"
 
     private func copyBundle() async {
         preparing = true
         defer { preparing = false }
-        guard let batch = await exportBatch() else {
-            notice = "Copy needs the screenshot"
-            return
+        do {
+            guard let batch = try await exportBatch() else {
+                notice = "Copy needs the screenshot"
+                return
+            }
+            let written = AgentCaptureBatch.write(batch.pasteItems, metadata: true)
+            notice = written ? "AI bundle copied" : "Copy failed"
+        } catch is MobileSmartRedactor.RedactionError {
+            notice = Self.redactionNotice
+        } catch {
+            notice = "Copy failed"
         }
-        let written = AgentCaptureBatch.write(batch.pasteItems, metadata: true)
-        notice = written ? "AI bundle copied" : "Copy failed"
     }
 
     private func presentDeckSend() async {
         preparing = true
         defer { preparing = false }
-        guard let batch = await exportBatch() else {
-            notice = "Send needs the screenshot"
-            return
+        do {
+            guard let batch = try await exportBatch() else {
+                notice = "Send needs the screenshot"
+                return
+            }
+            deckBatch = batch
+        } catch is MobileSmartRedactor.RedactionError {
+            notice = Self.redactionNotice
+        } catch {
+            notice = "Send failed"
         }
-        deckBatch = batch
     }
 
+    /// Share runs through the exporter too — the same redaction, metadata
+    /// strip, voice pins, and 2x insets as Copy and Send — so the share
+    /// sheet never carries raw composed pixels.
+    private func presentShare() async {
+        preparing = true
+        defer { preparing = false }
+        do {
+            guard let batch = try await exportBatch() else {
+                notice = "Share needs the screenshot"
+                return
+            }
+            shareBatch = batch
+            sharePresented = true
+        } catch is MobileSmartRedactor.RedactionError {
+            notice = Self.redactionNotice
+        } catch {
+            notice = "Share failed"
+        }
+    }
+
+    /// The share sheet's items: the prepared batch's images, never raw
+    /// `compose(image:)` output.
     private func shareItems() -> [Any] {
-        guard let subjectImage else { return [] }
-        return [compose(image: subjectImage)]
+        var items: [Any] = []
+        if let shareBatch {
+            for item in shareBatch.pasteItems {
+                if case .capture(let capture) = item {
+                    for part in capture.image.parts {
+                        if let image = UIImage(data: part.bytes) {
+                            items.append(image)
+                        }
+                    }
+                }
+            }
+        }
+        return items
     }
 }
 

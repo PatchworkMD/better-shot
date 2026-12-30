@@ -9,8 +9,10 @@ struct BetterShotMobileCoreCheck {
         try detailInsetCropper()
         try manifestIntegrity()
         redactorPatterns()
+        try redactionFailClosed()
+        preferencesControlExportOptions()
         try agentToolkitShim()
-        print("PASS mobile inset math, manifest wire format and sha256 integrity, secret redaction patterns, and Agent Toolkit shim invariants")
+        print("PASS mobile inset math, manifest wire format with per-tile and per-inset sha256 integrity, fail-closed full-line secret redaction, preferences-driven export options, and Agent Toolkit shim invariants")
     }
 
     /// Detail insets: bounds clamping, aspect-keeping 2x zoom crops, and
@@ -61,16 +63,26 @@ struct BetterShotMobileCoreCheck {
     }
 
     /// The manifest wire format: exact keys, ISO 8601 round trips, and
-    /// sha256 integrity checks.
+    /// sha256 integrity checks for every tile and every inset.
     static func manifestIntegrity() throws {
-        let part = Data("part-one-bytes".utf8)
+        let tileOne = Data("tile-one-bytes".utf8)
+        let tileTwo = Data("tile-two-bytes".utf8)
+        let insetPart = Data("inset-one-bytes".utf8)
         let capture = MobileBatchManifest.Capture(
             id: "cap-01", file: "cap-01.webp", codec: "webp",
-            width: 1568, height: 832, bytes: part.count,
-            sha256: MobileBatchManifest.sha256Hex(part), longEdge: 1568,
+            width: 1568, height: 8320, bytes: tileOne.count,
+            sha256: MobileBatchManifest.sha256Hex(tileOne), longEdge: 1568,
+            tiles: [
+                .init(file: "cap-01.webp", codec: "webp", bytes: tileOne.count,
+                      sha256: MobileBatchManifest.sha256Hex(tileOne)),
+                .init(file: "cap-01-tile-02.webp", codec: "webp", bytes: tileTwo.count,
+                      sha256: MobileBatchManifest.sha256Hex(tileTwo)),
+            ],
             pins: [.init(n: 1, x: 0.42, y: 0.13, text: "align this row")],
             insets: [.init(forPin: 1, rect: [0.38, 0.08, 0.20, 0.12], scale: 2,
-                           file: "cap-01-inset-01.webp")])
+                           file: "cap-01-inset-01.webp", codec: "webp",
+                           bytes: insetPart.count,
+                           sha256: MobileBatchManifest.sha256Hex(insetPart))])
         let manifest = MobileBatchManifest(device: "iPhone", captures: [capture])
         precondition(manifest.version == 1)
 
@@ -83,20 +95,58 @@ struct BetterShotMobileCoreCheck {
         let text = String(decoding: data, as: UTF8.self)
         for key in ["\"batchId\"", "\"captures\"", "\"createdAt\"", "\"device\"", "\"forPin\"",
                     "\"insets\"", "\"longEdge\"", "\"n\"", "\"pins\"", "\"rect\"", "\"scale\"",
-                    "\"sha256\"", "\"version\""] {
+                    "\"sha256\"", "\"tiles\"", "\"version\""] {
             precondition(text.contains(key), "manifest is missing \(key)")
         }
+        precondition(text.contains("cap-01-tile-02.webp"),
+                     "every ordered tile is recorded, not just the first")
         let decoded = try MobileBatchManifest.decoded(from: data)
         precondition(decoded == manifest, "ISO 8601 round trip must be exact")
 
-        // Integrity: matching parts verify; tampered or missing parts throw.
-        try manifest.verify(parts: ["cap-01.webp": part, "cap-01-inset-01.webp": Data("inset".utf8)])
-        var tampered = part
-        tampered[0] ^= 0xFF
-        precondition(expectThrow { try manifest.verify(parts: ["cap-01.webp": tampered]) },
-                     "tampered part must fail verification")
+        // Integrity: every tile and every inset verifies against its hash.
+        let goodParts = ["cap-01.webp": tileOne, "cap-01-tile-02.webp": tileTwo,
+                         "cap-01-inset-01.webp": insetPart]
+        try manifest.verify(parts: goodParts)
+
+        // Tampered tile bytes fail verification.
+        var tamperedTile = tileTwo
+        tamperedTile[0] ^= 0xFF
+        var tamperedTileParts = goodParts
+        tamperedTileParts["cap-01-tile-02.webp"] = tamperedTile
+        precondition(expectThrow { try manifest.verify(parts: tamperedTileParts) },
+                     "tampered tile must fail verification")
+
+        // Tampered inset bytes fail verification — hash, not presence.
+        var tamperedInset = insetPart
+        tamperedInset[0] ^= 0xFF
+        var tamperedInsetParts = goodParts
+        tamperedInsetParts["cap-01-inset-01.webp"] = tamperedInset
+        precondition(expectThrow { try manifest.verify(parts: tamperedInsetParts) },
+                     "tampered inset must fail verification")
+
+        // Missing tiles and insets fail verification.
+        var missingTileParts = goodParts
+        missingTileParts.removeValue(forKey: "cap-01-tile-02.webp")
+        precondition(expectThrow { try manifest.verify(parts: missingTileParts) },
+                     "missing tile must fail verification")
+        var missingInsetParts = goodParts
+        missingInsetParts.removeValue(forKey: "cap-01-inset-01.webp")
+        precondition(expectThrow { try manifest.verify(parts: missingInsetParts) },
+                     "missing inset must fail verification")
         precondition(expectThrow { try manifest.verify(parts: [:]) },
                      "missing part must fail verification")
+
+        // Pre-tile manifests (no "tiles", no per-inset hash) still decode
+        // and verify through the compat fields.
+        let legacyJSON = """
+        {"batchId":"legacy","createdAt":"2026-12-30T00:00:00Z","captures":[{"bytes":13,"codec":"webp","file":"cap-01.webp","height":832,"id":"cap-01","insets":[{"file":"cap-01-inset-01.webp","forPin":1,"rect":[0.38,0.08,0.2,0.12],"scale":2}],"longEdge":1568,"pins":[{"n":1,"text":"legacy pin","x":0.42,"y":0.13}],"sha256":"\(MobileBatchManifest.sha256Hex(tileOne))","width":1568}],"device":"iPhone","version":1}
+        """
+        let legacy = try MobileBatchManifest.decoded(from: Data(legacyJSON.utf8))
+        precondition(legacy.captures[0].tiles == nil && legacy.captures[0].insets[0].sha256 == nil,
+                     "legacy manifest should decode without the new fields")
+        try legacy.verify(parts: ["cap-01.webp": tileOne, "cap-01-inset-01.webp": insetPart])
+        precondition(expectThrow { try legacy.verify(parts: ["cap-01.webp": tileOne]) },
+                     "legacy presence-only inset check must still catch a missing part")
 
         // Batch ids stay stable across the wire.
         precondition(manifest.batchId == decoded.batchId)
@@ -108,35 +158,116 @@ struct BetterShotMobileCoreCheck {
 
     /// Secret detection across every pattern family, with synthetic
     /// credentials assembled at runtime so no real-looking secret is ever
-    /// stored in source.
+    /// stored in source. Every matched line is covered by one full-line
+    /// box with padding, not a character-count slice.
     static func redactorPatterns() {
         let key = "sk-" + String(repeating: "K", count: 30)
         let token = "ghp_" + String(repeating: "B", count: 30)
         let jwt = "eyJ" + String(repeating: "b", count: 12) + "."
             + String(repeating: "c", count: 12) + "." + String(repeating: "d", count: 12)
         let aws = "AKIA" + String(repeating: "Q", count: 16)
-        let line = MobileSmartRedactor.TextLine(
-            text: "key \(key) token \(token) jwt \(jwt) aws \(aws)",
-            x: 0.1, y: 0.2, width: 0.8, height: 0.02)
-        let kinds = Set(MobileSmartRedactor.redactions(in: [line]).map(\.kind))
+        let lines = [
+            MobileSmartRedactor.TextLine(text: "key \(key)", x: 0.1, y: 0.2, width: 0.8, height: 0.02),
+            MobileSmartRedactor.TextLine(text: "token \(token)", x: 0.05, y: 0.3, width: 0.9, height: 0.02),
+            MobileSmartRedactor.TextLine(text: "jwt \(jwt) aws \(aws)", x: 0, y: 0.4, width: 1, height: 0.02),
+        ]
+        let redactions = MobileSmartRedactor.redactions(in: lines)
+        precondition(redactions.count == lines.count,
+                     "one full-line cover per matched line: \(redactions)")
+        let kinds = Set(redactions.map(\.kind))
         precondition(kinds.contains(.apiKey) && kinds.contains(.token), "got \(kinds)")
-        precondition(MobileSmartRedactor.redactions(in: [line]).allSatisfy { $0.x >= 0 && $0.x <= 1 })
+
+        // Full-line padded coverage: each cover spans its whole line's
+        // bounding box, whatever the font's variable widths did to
+        // character proportions.
+        for (line, cover) in zip(lines, redactions) {
+            precondition(cover.x <= line.x + 1e-9 && cover.y <= line.y + 1e-9,
+                         "cover must start before the line: \(cover) for \(line)")
+            precondition(cover.x + cover.width >= line.x + line.width - 1e-9
+                         && cover.y + cover.height >= line.y + line.height - 1e-9,
+                         "cover must span the full line box: \(cover) for \(line)")
+            precondition(cover.x >= 0 && cover.y >= 0 && cover.x + cover.width <= 1.0000001
+                         && cover.y + cover.height <= 1.0000001,
+                         "cover must clamp to the unit square: \(cover)")
+        }
+
+        // Padding clamps instead of overflowing on a full-width line.
+        let wide = MobileSmartRedactor.TextLine(text: "wide \(key)", x: 0, y: 0, width: 1, height: 0.5)
+        let wideCover = MobileSmartRedactor.redactions(in: [wide]).first
+        precondition(wideCover?.x == 0 && wideCover?.y == 0
+                     && abs((wideCover?.width ?? 0) - 1) < 1e-9
+                     && abs((wideCover?.height ?? 0) - 1) < 1e-9,
+                     "got \(String(describing: wideCover))")
 
         // Plain text redacts nothing.
         let clean = MobileSmartRedactor.TextLine(text: "ship the release notes",
                                                  x: 0, y: 0, width: 1, height: 0.02)
         precondition(MobileSmartRedactor.redactions(in: [clean]).isEmpty)
 
-        // Contacts are detected separately.
+        // Contacts are detected: one cover for the whole line.
         let contact = MobileSmartRedactor.TextLine(
             text: "call +1 555 010 2030 or write to qa@example.com",
             x: 0, y: 0, width: 1, height: 0.02)
-        let contactKinds = Set(MobileSmartRedactor.redactions(in: [contact]).map(\.kind))
-        precondition(contactKinds.contains(.phone) && contactKinds.contains(.email),
-                     "got \(contactKinds)")
+        let contactCovers = MobileSmartRedactor.redactions(in: [contact])
+        precondition(contactCovers.count == 1, "one cover per line: \(contactCovers)")
 
         // Kind display names stay user-facing.
         precondition(MobileSmartRedactor.Kind.apiKey.displayName == "API key")
+    }
+
+    /// Redaction fails closed: a detection error must stop the export,
+    /// never fall back to an empty cover list that would ship unredacted
+    /// pixels.
+    static func redactionFailClosed() throws {
+        do {
+            _ = try MobileSmartRedactor.safeRedactions {
+                throw NSError(domain: "BetterShotMobileCoreCheck", code: 1)
+            }
+            preconditionFailure("safeRedactions must fail closed on a detection error")
+        } catch let error as MobileSmartRedactor.RedactionError {
+            precondition(error == .detectionFailed, "got \(error)")
+        }
+        precondition(expectThrow {
+            _ = try MobileSmartRedactor.safeRedactions {
+                throw MobileSmartRedactor.RedactionError.detectionFailed
+            }
+        }, "the wrapped error must surface as the fail-closed error")
+
+        // The success path passes covers through.
+        let key = "sk-" + String(repeating: "K", count: 30)
+        let line = MobileSmartRedactor.TextLine(text: "key \(key)",
+                                                 x: 0, y: 0, width: 1, height: 0.02)
+        let lines = [line]
+        let covers = try MobileSmartRedactor.safeRedactions { lines }
+        precondition(covers.count == 1 && covers[0].kind == .apiKey, "got \(covers)")
+    }
+
+    /// Every Settings toggle reaches the exporter options live: long edge,
+    /// OCR, metadata, and auto-redaction are read at export time, so the
+    /// preferences control the exporter without a relaunch.
+    static func preferencesControlExportOptions() {
+        let suiteName = "BetterShotMobileCoreCheck.preferences"
+        guard let defaults = UserDefaults(suiteName: suiteName) else {
+            preconditionFailure("could not create an isolated defaults suite")
+        }
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        // Unset keys fall back to the shipped defaults.
+        var options = MobileAgentPreferences.ExportOptions(defaults: defaults)
+        precondition(options == MobileAgentPreferences.ExportOptions(),
+                     "unset preferences must keep the defaults: \(options)")
+
+        // Every toggle flips its exporter option.
+        defaults.set(2048, forKey: AgentToolkitSettings.longEdgeKey)
+        defaults.set(false, forKey: AgentToolkitSettings.includeOCRKey)
+        defaults.set(false, forKey: AgentToolkitSettings.includeMetadataKey)
+        defaults.set(false, forKey: MobileAgentPreferences.autoRedactKey)
+        options = MobileAgentPreferences.ExportOptions(defaults: defaults)
+        precondition(options.longEdge == 2048, "long edge: \(options)")
+        precondition(!options.includeOCR, "OCR: \(options)")
+        precondition(!options.includeMetadata, "metadata: \(options)")
+        precondition(!options.autoRedact, "auto-redact: \(options)")
     }
 
     /// The Agent Toolkit shim: portable files still compile here (the

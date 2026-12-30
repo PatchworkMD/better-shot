@@ -86,23 +86,47 @@ enum MobileSmartRedactor {
         return found
     }
 
+    /// A redaction could not be verified, so nothing may be exported.
+    /// Fail closed instead of leaking: an unredacted image is never a
+    /// fallback.
+    enum RedactionError: Error, Equatable {
+        case detectionFailed
+    }
+
+    /// Fail-closed redaction pipeline: any detection failure throws
+    /// instead of returning an empty cover list, because an empty list
+    /// would export unredacted pixels.
+    nonisolated static func safeRedactions(detecting: () throws -> [TextLine]) throws -> [Redaction] {
+        do {
+            return redactions(in: try detecting())
+        } catch {
+            throw RedactionError.detectionFailed
+        }
+    }
+
     /// Converts recognized lines with secret matches into redaction rects.
-    /// Each match is mapped across its line's width by character position
-    /// and expanded to the full line height, so ascenders and descenders
-    /// are covered too.
+    /// Every line that carries a secret is covered by one box spanning the
+    /// full recognized line bounding box plus generous padding, instead of
+    /// fragile character-count proportions on variable-width fonts: the
+    /// whole line goes, because a missed character is a leak and a covered
+    /// false positive costs one covered line. Padding expands the box by
+    /// 8% of the line's own width on each side and 8% of its height above
+    /// and below, clamped to the unit square.
     nonisolated static func redactions(in lines: [TextLine]) -> [Redaction] {
         var result: [Redaction] = []
         for line in lines {
-            for (kind, range) in matches(in: line.text) {
-                let count = Double(max(line.text.count, 1))
-                let start = Double(line.text.distance(from: line.text.startIndex, to: range.lowerBound))
-                let length = Double(line.text.distance(from: range.lowerBound, to: range.upperBound))
-                let x = min(max(line.x + line.width * (start / count), 0), 1)
-                let width = min(line.width * (length / count), 1 - x)
-                guard width > 0 else { continue }
-                result.append(Redaction(kind: kind, x: x, y: line.y,
-                                        width: width, height: max(line.height, 0.008)))
-            }
+            guard let firstMatch = matches(in: line.text).first else { continue }
+            let padX = line.width * 0.08
+            let padY = line.height * 0.08
+            let x = min(max(line.x - padX, 0), 1)
+            let y = min(max(line.y - padY, 0), 1)
+            let maxX = min(max(line.x + line.width + padX, x), 1)
+            let maxY = min(max(line.y + line.height + padY, y), 1)
+            let width = maxX - x
+            let height = maxY - y
+            guard width > 0, height > 0 else { continue }
+            result.append(Redaction(kind: firstMatch.0, x: x, y: y,
+                                    width: width, height: max(height, 0.008)))
         }
         return result
     }
