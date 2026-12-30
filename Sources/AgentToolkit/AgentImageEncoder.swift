@@ -45,7 +45,8 @@ enum AgentImageEncoder {
 
     nonisolated static func encode(_ bytes: Data, longEdge: Int?,
                                    target: AgentToolkitSettings.Target = .generic,
-                                   maximumParts: Int = 12) throws -> Result {
+                                   maximumParts: Int = 12,
+                                   tileTallCaptures: Bool = true) throws -> Result {
         guard let source = CGImageSourceCreateWithData(bytes as CFData, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let rawWidth = properties[kCGImagePropertyPixelWidth] as? Int,
@@ -59,7 +60,7 @@ enum AgentImageEncoder {
         let budget = max(1, longEdge ?? max(width, height))
         // Tall captures tile vertically at the width budget instead of shrinking
         // the whole capture to unreadability; everything else keeps one part.
-        let tiles = longEdge != nil && height / 3 >= width
+        let tiles = tileTallCaptures && longEdge != nil && height / 3 >= width
         let scale = min(1, Double(budget) / Double(tiles ? width : max(width, height)))
         let maximum = max(1, Int((Double(max(width, height)) * scale).rounded(.down)))
         let options: [CFString: Any] = [

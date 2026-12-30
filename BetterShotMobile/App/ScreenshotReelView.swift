@@ -14,10 +14,11 @@ struct ScreenshotReelView: View {
     @State private var target = MobileAgentPreferences.loadTarget()
     @State private var savings: DeckAgentSavings?
     @State private var prepared: MobileBatchExporter.ExportedBatch?
-    @State private var preparedKey: [String] = []
+    @State private var preparedKey: BatchCacheKey?
     @State private var preparing = false
     @State private var studioSubject: ScreenshotLibraryStore.Screenshot?
     @State private var sharePresented = false
+    @State private var sharedItems: [Any] = []
     @State private var deckSubject: MobileBatchExporter.ExportedBatch?
     @State private var notice: String?
 
@@ -25,8 +26,17 @@ struct ScreenshotReelView: View {
     // toggle in Settings reaches the very next delivery without a relaunch.
     @AppStorage(AgentToolkitSettings.includeMetadataKey) private var includeMetadata = true
 
+    @Binding var settingsPresented: Bool
+
     var body: some View {
         content
+            .onChange(of: settingsPresented) { _, shown in
+                guard !shown else { return }
+                target = MobileAgentPreferences.loadTarget()
+                prepared = nil
+                preparedKey = nil
+                Task { await refreshSavings() }
+            }
             .task { await store.loadLatest() }
             .task(id: store.orderedSelection) { await refreshSavings() }
             .sheet(item: $studioSubject) { screenshot in
@@ -35,7 +45,7 @@ struct ScreenshotReelView: View {
                 }
             }
             .sheet(isPresented: $sharePresented) {
-                ShareSheet(items: shareItems())
+                ShareSheet(items: sharedItems)
             }
             .sheet(item: $deckSubject) { batch in
                 DeckSendSheet(batch: batch)
@@ -132,7 +142,7 @@ struct ScreenshotReelView: View {
             .onChange(of: target) { _, newValue in
                 MobileAgentPreferences.storeTarget(newValue)
                 prepared = nil
-                preparedKey = []
+                preparedKey = nil
             }
             Spacer()
             Button {
@@ -190,6 +200,12 @@ struct ScreenshotReelView: View {
             shareButton
             sendButton
             markupButton
+            Menu {
+                proofCardButton
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .accessibilityLabel("More Actions")
+            }
         }
         .buttonStyle(.bordered)
         .controlSize(.large)
@@ -215,6 +231,7 @@ struct ScreenshotReelView: View {
                 } label: {
                     Label("Markup", systemImage: "pencil.tip")
                 }
+                proofCardButton
             } label: {
                 Label("More Actions", systemImage: "ellipsis.circle")
                     .frame(maxWidth: .infinity)
@@ -222,6 +239,15 @@ struct ScreenshotReelView: View {
         }
         .buttonStyle(.bordered)
         .controlSize(.large)
+    }
+
+    private var proofCardButton: some View {
+        Button {
+            Task { await presentShare(proofCard: true) }
+        } label: {
+            Label("Share Proof Card", systemImage: "doc.richtext")
+        }
+        .disabled(store.orderedSelection.isEmpty || preparing)
     }
 
     private var copyButton: some View {
@@ -308,15 +334,13 @@ struct ScreenshotReelView: View {
 
     /// The prepared batch's images as share items, so the share sheet
     /// carries exactly what Copy and Send carry.
-    private func shareItems() -> [Any] {
+    private func shareItems(for batch: MobileBatchExporter.ExportedBatch) -> [Any] {
         var items: [Any] = []
-        if let prepared {
-            for item in prepared.pasteItems {
-                if case .capture(let capture) = item {
-                    for part in capture.image.parts {
-                        if let image = UIImage(data: part.bytes) {
-                            items.append(image)
-                        }
+        for item in batch.pasteItems {
+            if case .capture(let capture) = item {
+                for part in capture.image.parts {
+                    if let image = UIImage(data: part.bytes) {
+                        items.append(image)
                     }
                 }
             }
@@ -328,11 +352,20 @@ struct ScreenshotReelView: View {
     /// with every live preference applied. Redaction failures propagate:
     /// the batch is never built unredacted.
     private func currentBatch() async throws -> MobileBatchExporter.ExportedBatch? {
-        if let prepared, preparedKey == store.orderedSelection {
+        let options = MobileAgentPreferences.ExportOptions.live()
+        let key = BatchCacheKey(selection: store.orderedSelection, target: target, options: options)
+        if let prepared, preparedKey == key {
             return prepared
         }
         guard !store.orderedSelection.isEmpty else { return nil }
-        let options = MobileAgentPreferences.ExportOptions.live()
+        let inputs = await selectedInputs(options: options)
+        guard let batch = try await MobileBatchExporter.export(inputs, target: key.target, options: options) else { return nil }
+        prepared = batch
+        preparedKey = key
+        return batch
+    }
+
+    private func selectedInputs(options: MobileAgentPreferences.ExportOptions) async -> [MobileBatchExporter.Input] {
         var inputs: [MobileBatchExporter.Input] = []
         for screenshot in store.selected {
             guard let data = await store.imageData(for: screenshot),
@@ -341,10 +374,7 @@ struct ScreenshotReelView: View {
                 id: screenshot.id, image: image, originalBytes: data.count,
                 pins: [], redact: options.autoRedact, includeOCR: options.includeOCR))
         }
-        guard let batch = try await MobileBatchExporter.export(inputs, target: target, options: options) else { return nil }
-        prepared = batch
-        preparedKey = store.orderedSelection
-        return batch
+        return inputs
     }
 
     /// The shared failure copy for a fail-closed redaction stop.
@@ -391,19 +421,26 @@ struct ScreenshotReelView: View {
         }
     }
 
-    private func presentShare() async {
+    private func presentShare(proofCard: Bool = false) async {
         preparing = true
         defer { preparing = false }
         do {
-            guard try await currentBatch() != nil else {
-                notice = "Share needs a selection"
-                return
+            if proofCard {
+                let options = MobileAgentPreferences.ExportOptions.live()
+                sharedItems = try await ProofCardRenderer.shareItems(for: selectedInputs(options: options),
+                                                                     target: target, options: options)
+            } else {
+                guard let batch = try await currentBatch() else {
+                    notice = "Share needs a selection"
+                    return
+                }
+                sharedItems = shareItems(for: batch)
             }
             sharePresented = true
         } catch is MobileSmartRedactor.RedactionError {
             notice = Self.redactionNotice
         } catch {
-            notice = "Share failed"
+            notice = proofCard ? "Proof Card failed" : "Share failed"
         }
     }
 

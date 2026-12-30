@@ -140,8 +140,9 @@ enum MobileSmartRedactor {
         request.usesLanguageCorrection = false
         let handler = VNImageRequestHandler(cgImage: image, options: [:])
         try handler.perform([request])
-        let lines = (request.results ?? []).compactMap { observation -> TextLine? in
-            guard let candidate = observation.topCandidates(1).first else { return nil }
+        guard let observations = request.results else { throw RedactionError.detectionFailed }
+        let lines = try observations.map { observation in
+            guard let candidate = observation.topCandidates(1).first else { throw RedactionError.detectionFailed }
             let box = observation.boundingBox
             // Vision uses a bottom-left origin; flip to the shared
             // top-left normalized space.

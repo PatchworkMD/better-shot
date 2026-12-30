@@ -12,7 +12,10 @@ struct BetterShotMobileCoreCheck {
         try redactionFailClosed()
         preferencesControlExportOptions()
         try agentToolkitShim()
-        print("PASS mobile inset math, manifest wire format with per-tile and per-inset sha256 integrity, fail-closed full-line secret redaction, preferences-driven export options, and Agent Toolkit shim invariants")
+        try chunkedHTTPBody()
+        proofCardMetrics()
+        batchCacheKey()
+        print("PASS mobile inset math, manifest wire format with per-tile and per-inset sha256 integrity, fail-closed full-line secret redaction, preferences-driven export options, Agent Toolkit shim invariants, chunked HTTP decoding, Proof Card metrics, and batch cache invalidation")
     }
 
     /// Detail insets: bounds clamping, aspect-keeping 2x zoom crops, and
@@ -279,6 +282,48 @@ struct BetterShotMobileCoreCheck {
         precondition(!options.includeOCR, "OCR: \(options)")
         precondition(!options.includeMetadata, "metadata: \(options)")
         precondition(!options.autoRedact, "auto-redact: \(options)")
+    }
+
+    static func chunkedHTTPBody() throws {
+        let single = try DeckHTTPBody.decodeChunked(Data("4\r\nsent\r\n0\r\n\r\n".utf8))
+        precondition(single == Data("sent".utf8))
+        let multi = try DeckHTTPBody.decodeChunked(
+            Data("2;ext=value\r\nse\r\n2\r\nnt\r\n0\r\nX-Test: done\r\n\r\n".utf8))
+        precondition(multi == Data("sent".utf8))
+        let partial = try DeckHTTPBody.decodeChunked(Data("4\r\nsent\r\n0\r\n".utf8))
+        precondition(partial == nil)
+        for malformed in ["nope\r\n", "4\r\nsentXX0\r\n\r\n"] {
+            do {
+                _ = try DeckHTTPBody.decodeChunked(Data(malformed.utf8))
+                preconditionFailure("Accepted malformed chunk framing")
+            } catch DeckSendError.malformedResponse {}
+        }
+    }
+
+    static func proofCardMetrics() {
+        let normal = ProofCardMetrics(originalBytes: 11_400_000, compactBytes: 310_000,
+                                      width: 1_180, height: 750)
+        precondition(normal.percentChange == -97 && normal.visionTokens == 1_180)
+        let empty = ProofCardMetrics(originalBytes: 0, compactBytes: 0, width: 0, height: 0)
+        precondition(empty.percentChange == nil && empty.visionTokens == 0)
+        let larger = ProofCardMetrics(originalBytes: 100, compactBytes: 125, width: 751, height: 1)
+        precondition(larger.percentChange == 25 && larger.visionTokens == 2)
+        let extreme = ProofCardMetrics(originalBytes: 1, compactBytes: Int.max, width: Int.max, height: Int.max)
+        precondition(extreme.percentChange?.isFinite == true && extreme.visionTokens == Int.max)
+    }
+
+    static func batchCacheKey() {
+        let selection = ["capture-a", "capture-b"]
+        let key = BatchCacheKey(selection: selection, target: .generic, options: .init())
+        precondition(key == BatchCacheKey(selection: selection, target: .generic, options: .init()))
+        precondition(key != BatchCacheKey(selection: selection, target: .claude, options: .init()))
+        precondition(key != BatchCacheKey(selection: Array(selection.reversed()), target: .generic, options: .init()))
+        for options: MobileAgentPreferences.ExportOptions in [
+            .init(longEdge: 2048), .init(includeOCR: false),
+            .init(includeMetadata: false), .init(autoRedact: false)
+        ] {
+            precondition(key != BatchCacheKey(selection: selection, target: .generic, options: options))
+        }
     }
 
     /// The Agent Toolkit shim: portable files still compile here (the

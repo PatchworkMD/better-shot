@@ -4,7 +4,7 @@ BetterShot Mobile is the iOS companion to the BetterShot Mac app: an
 instant reel of your latest screenshots, Apple Pencil markup with spatial
 voice pins, and one-tap delivery of compact AI-ready bundles.
 
-Version 0.1.0 (1). iOS 17 or later.
+Version 0.1.1 (2). iOS 17 or later.
 
 ## The reel
 
@@ -55,6 +55,9 @@ never crowd, with touch targets of at least 44 pt.
   voice pin transcripts and OCR text. Paste it straight into any AI chat
   or editor.
 - **Share** opens the iOS share sheet with the exact prepared parts.
+- **More Actions → Share Proof Card** shares one PNG per capture with a redacted
+  preview, a pinned detail or 2× center crop, and a Savings Receipt. Auto-redaction
+  is required for every card. Vision tokens are estimated from preview pixels.
 - **Send** finds BetterShot decks on the local network through Bonjour
   (`_bettershot-deck._tcp`) and posts the exact `manifest.json` wire
   contract — every tile and every detail inset carries its own sha256,

@@ -29,9 +29,7 @@ struct MarkupStudioView: View {
     @State private var lastStrokeCentroid: CGPoint?
     @State private var preparing = false
     @State private var sharePresented = false
-    /// The batch prepared for the share sheet; the sheet presents its
-    /// images, never raw composed pixels.
-    @State private var shareBatch: MobileBatchExporter.ExportedBatch?
+    @State private var sharedItems: [Any] = []
     @State private var deckBatch: MobileBatchExporter.ExportedBatch?
     @State private var notice: String?
 
@@ -57,7 +55,7 @@ struct MarkupStudioView: View {
         .task { await loadSubject() }
         .onDisappear { recorder.cancel() }
         .sheet(isPresented: $sharePresented) {
-            ShareSheet(items: shareItems())
+            ShareSheet(items: sharedItems)
         }
         .sheet(item: $deckBatch) { batch in
             DeckSendSheet(batch: batch)
@@ -258,6 +256,12 @@ struct MarkupStudioView: View {
             copyButton
             shareButton
             sendButton
+            Menu {
+                proofCardButton
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .accessibilityLabel("More Actions")
+            }
         }
         .buttonStyle(.bordered)
         .controlSize(.large)
@@ -278,6 +282,7 @@ struct MarkupStudioView: View {
                 } label: {
                     Label("Send", systemImage: "macbook.and.iphone")
                 }
+                proofCardButton
             } label: {
                 Label("More Actions", systemImage: "ellipsis.circle")
                     .frame(maxWidth: .infinity)
@@ -285,6 +290,15 @@ struct MarkupStudioView: View {
         }
         .buttonStyle(.bordered)
         .controlSize(.large)
+    }
+
+    private var proofCardButton: some View {
+        Button {
+            Task { await presentShare(proofCard: true) }
+        } label: {
+            Label("Share Proof Card", systemImage: "doc.richtext")
+        }
+        .disabled(preparing || subjectImage == nil)
     }
 
     private var copyButton: some View {
@@ -399,19 +413,22 @@ struct MarkupStudioView: View {
     /// and inset through `MobileBatchExporter`. Throws when redaction
     /// cannot be verified, so nothing leaves unredacted.
     private func exportBatch() async throws -> MobileBatchExporter.ExportedBatch? {
-        guard let subjectImage else { return nil }
         let options = MobileAgentPreferences.ExportOptions.live()
+        guard let input = exportInput(options: options) else { return nil }
+        return try await MobileBatchExporter.export([input], target: MobileAgentPreferences.loadTarget(),
+                                                    options: options)
+    }
+
+    private func exportInput(options: MobileAgentPreferences.ExportOptions) -> MobileBatchExporter.Input? {
+        guard let subjectImage else { return nil }
         let composed = compose(image: subjectImage)
-        let input = MobileBatchExporter.Input(
+        return MobileBatchExporter.Input(
             id: screenshot.id,
             image: composed,
             originalBytes: composed.jpegData(compressionQuality: 0.95)?.count ?? 0,
             pins: pins,
             redact: options.autoRedact,
             includeOCR: options.includeOCR)
-        return try await MobileBatchExporter.export([input],
-                                                    target: MobileAgentPreferences.loadTarget(),
-                                                    options: options)
     }
 
     /// The shared failure copy for a fail-closed redaction stop.
@@ -425,7 +442,7 @@ struct MarkupStudioView: View {
                 notice = "Copy needs the screenshot"
                 return
             }
-            let written = AgentCaptureBatch.write(batch.pasteItems, metadata: true)
+            let written = AgentCaptureBatch.write(batch.pasteItems, metadata: MobileAgentPreferences.ExportOptions.live().includeMetadata)
             notice = written ? "AI bundle copied" : "Copy failed"
         } catch is MobileSmartRedactor.RedactionError {
             notice = Self.redactionNotice
@@ -453,34 +470,43 @@ struct MarkupStudioView: View {
     /// Share runs through the exporter too — the same redaction, metadata
     /// strip, voice pins, and 2x insets as Copy and Send — so the share
     /// sheet never carries raw composed pixels.
-    private func presentShare() async {
+    private func presentShare(proofCard: Bool = false) async {
         preparing = true
         defer { preparing = false }
         do {
-            guard let batch = try await exportBatch() else {
-                notice = "Share needs the screenshot"
-                return
+            if proofCard {
+                let options = MobileAgentPreferences.ExportOptions.live()
+                guard let input = exportInput(options: options) else {
+                    notice = "Share needs the screenshot"
+                    return
+                }
+                sharedItems = try await ProofCardRenderer.shareItems(for: [input],
+                                                                     target: MobileAgentPreferences.loadTarget(),
+                                                                     options: options)
+            } else {
+                guard let batch = try await exportBatch() else {
+                    notice = "Share needs the screenshot"
+                    return
+                }
+                sharedItems = shareItems(for: batch)
             }
-            shareBatch = batch
             sharePresented = true
         } catch is MobileSmartRedactor.RedactionError {
             notice = Self.redactionNotice
         } catch {
-            notice = "Share failed"
+            notice = proofCard ? "Proof Card failed" : "Share failed"
         }
     }
 
     /// The share sheet's items: the prepared batch's images, never raw
     /// `compose(image:)` output.
-    private func shareItems() -> [Any] {
+    private func shareItems(for batch: MobileBatchExporter.ExportedBatch) -> [Any] {
         var items: [Any] = []
-        if let shareBatch {
-            for item in shareBatch.pasteItems {
-                if case .capture(let capture) = item {
-                    for part in capture.image.parts {
-                        if let image = UIImage(data: part.bytes) {
-                            items.append(image)
-                        }
+        for item in batch.pasteItems {
+            if case .capture(let capture) = item {
+                for part in capture.image.parts {
+                    if let image = UIImage(data: part.bytes) {
+                        items.append(image)
                     }
                 }
             }

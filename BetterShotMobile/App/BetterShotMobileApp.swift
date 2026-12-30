@@ -23,7 +23,7 @@ struct RootView: View {
 
     var body: some View {
         NavigationStack {
-            ScreenshotReelView()
+            ScreenshotReelView(settingsPresented: $settingsPresented)
                 .navigationTitle("BetterShot")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {

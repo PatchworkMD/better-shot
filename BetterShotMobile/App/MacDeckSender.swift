@@ -63,15 +63,6 @@ final class DeckDiscovery: ObservableObject {
     }
 }
 
-enum DeckSendError: Error {
-    case connectionFailed
-    case rejected
-    case malformedResponse
-    /// The receiver stayed silent past the read deadline; the connection
-    /// was cancelled instead of hanging.
-    case timeout
-}
-
 /// Sends verified mobile batches to a BetterShot Mac deck. Two routes:
 /// a Bonjour-discovered deck endpoint over HTTP/1.1 (optionally TLS when
 /// the deck is configured for it), or a generic relay URL configured in
@@ -233,11 +224,14 @@ enum MacDeckSender {
         var body = Data(buffer[headRange.upperBound...])
 
         if head.chunked {
-            // Chunked framing: complete when the zero chunk terminator
-            // arrives.
-            let terminator = Data("0\r\n\r\n".utf8)
-            while body.range(of: terminator) == nil {
-                body.append(try await receiveChunk(on: connection, deadline: deadline))
+            while true {
+                if let decoded = try DeckHTTPBody.decodeChunked(body) {
+                    body = decoded
+                    break
+                }
+                let chunk = try await receiveChunk(on: connection, deadline: deadline)
+                guard !chunk.isEmpty else { throw DeckSendError.malformedResponse }
+                body.append(chunk)
             }
         } else if let length = head.contentLength {
             while body.count < length {

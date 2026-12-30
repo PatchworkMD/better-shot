@@ -45,7 +45,8 @@ enum MobileBatchExporter {
     /// file — nothing is dropped to `.first` — and every tile and inset is
     /// hashed into the manifest.
     static func export(_ inputs: [Input], target: AgentToolkitSettings.Target,
-                       options: MobileAgentPreferences.ExportOptions) async throws -> ExportedBatch? {
+                       options: MobileAgentPreferences.ExportOptions,
+                       tileTallCaptures: Bool = true) async throws -> ExportedBatch? {
         guard !inputs.isEmpty else { return nil }
         let longEdge = options.longEdge
 
@@ -62,7 +63,17 @@ enum MobileBatchExporter {
             // Auto-redaction runs on the raw pixels before any lossy step,
             // and fails closed: a detection failure stops the export.
             var working = input.image
-            if input.redact, let cgImage = working.cgImage {
+            if input.redact {
+                if working.imageOrientation != .up {
+                    let format = UIGraphicsImageRendererFormat()
+                    format.scale = working.scale
+                    working = UIGraphicsImageRenderer(size: working.size, format: format).image { _ in
+                        input.image.draw(at: .zero)
+                    }
+                }
+                guard let cgImage = working.cgImage else {
+                    throw MobileSmartRedactor.RedactionError.detectionFailed
+                }
                 let covers = try MobileSmartRedactor.safeRedactions {
                     try MobileSmartRedactor.detectSecretLines(in: cgImage)
                 }
@@ -72,7 +83,8 @@ enum MobileBatchExporter {
             }
 
             guard let sourceData = working.jpegData(compressionQuality: 0.95) ?? working.pngData(),
-                  let result = try? AgentImageEncoder.encode(sourceData, longEdge: longEdge, target: target),
+                  let result = try? AgentImageEncoder.encode(sourceData, longEdge: longEdge, target: target,
+                                                              tileTallCaptures: tileTallCaptures),
                   let firstTile = result.parts.first else { continue }
 
             // Every ordered tile becomes a part file: the first keeps the

@@ -125,3 +125,9 @@ extension MobileAgentPreferences {
         }
     }
 }
+
+struct BatchCacheKey: Equatable {
+    let selection: [String]
+    let target: AgentToolkitSettings.Target
+    let options: MobileAgentPreferences.ExportOptions
+}
