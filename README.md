@@ -56,8 +56,8 @@ Original captures and source recordings are never modified.
 ## BetterShot Mobile
 
 BetterShot Mobile (iOS 17+, [`docs/bettershot-mobile.md`](docs/bettershot-mobile.md))
-is an iPhone and iPad companion: an instant reel of your latest screenshots,
-Apple Pencil markup with on-device voice pins and 2x detail insets,
+is an iPhone and iPad companion: a live screenshot reel with a tap-to-markup
+preview, finger and Apple Pencil drawing with on-device voice pins and 2x detail insets,
 auto-redaction of API keys, tokens, emails, and phone numbers, and one-tap
 delivery of compact AI bundles — copied, shared, or sent over the local
 network to a BetterShot Mac deck through the

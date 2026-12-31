@@ -1,4 +1,7 @@
 import Foundation
+#if os(iOS)
+import UIKit
+#endif
 
 /// Mobile Agent Toolkit preferences, persisted through the same storage
 /// keys and stable lowercase target IDs the Mac app uses, including the
@@ -10,6 +13,8 @@ import Foundation
 enum MobileAgentPreferences {
     static let autoRedactKey = "mobileAgent.autoRedact"
     static let pencilOnlyKey = "mobileAgent.pencilOnly"
+    static let onboardingCompleteKey = "bettershot.mobile.onboardingComplete"
+    static let onboardingCompleteDefault = false
     static let relayURLKey = "mobileAgent.relayURL"
     /// Legacy UserDefaults key for the bearer token. New builds keep it
     /// only for the one-time Keychain migration, then purge it.
@@ -37,8 +42,14 @@ enum MobileAgentPreferences {
         UserDefaults.standard.object(forKey: autoRedactKey) as? Bool ?? true
     }
 
-    static var pencilOnly: Bool {
-        UserDefaults.standard.object(forKey: pencilOnlyKey) as? Bool ?? true
+    #if os(iOS)
+    @MainActor static var pencilOnlyDefault: Bool {
+        pencilOnlyDefault(isPhone: UIDevice.current.userInterfaceIdiom == .phone)
+    }
+    #endif
+
+    static func pencilOnlyDefault(isPhone: Bool) -> Bool {
+        !isPhone
     }
 
     /// Prefer TLS for Bonjour deck connections; off by default because

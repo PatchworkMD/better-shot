@@ -10,56 +10,71 @@ import UIKit
 /// crowd, and every touch target stays at least 44 pt.
 struct ScreenshotReelView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var store = ScreenshotLibraryStore()
+    let store: ScreenshotLibraryStore
+    let settingsPresented: Bool
+    let markupRequest: UUID?
+
     @State private var target = MobileAgentPreferences.loadTarget()
-    @State private var savings: DeckAgentSavings?
     @State private var prepared: MobileBatchExporter.ExportedBatch?
     @State private var preparedKey: BatchCacheKey?
     @State private var preparing = false
-    @State private var studioSubject: ScreenshotLibraryStore.Screenshot?
-    @State private var sharePresented = false
-    @State private var sharedItems: [Any] = []
-    @State private var deckSubject: MobileBatchExporter.ExportedBatch?
+    @State private var presentation: Presentation?
     @State private var notice: String?
+
+    private enum Presentation: Identifiable {
+        case markup(ScreenshotLibraryStore.Screenshot)
+        case share([Any])
+        case deck(MobileBatchExporter.ExportedBatch)
+
+        var id: String {
+            switch self {
+            case .markup(let screenshot): "markup:\(screenshot.id)"
+            case .share: "share"
+            case .deck: "deck"
+            }
+        }
+    }
 
     // Live Settings values: every export reads these at export time, so a
     // toggle in Settings reaches the very next delivery without a relaunch.
     @AppStorage(AgentToolkitSettings.includeMetadataKey) private var includeMetadata = true
 
-    @Binding var settingsPresented: Bool
+    @AppStorage(MobileAgentPreferences.autoRedactKey) private var autoRedact = true
 
     var body: some View {
         content
             .onChange(of: settingsPresented) { _, shown in
                 guard !shown else { return }
                 target = MobileAgentPreferences.loadTarget()
-                prepared = nil
-                preparedKey = nil
-                Task { await refreshSavings() }
             }
-            .task { await store.loadLatest() }
-            .task(id: store.orderedSelection) { await refreshSavingsForSelection() }
-            .sheet(item: $studioSubject) { screenshot in
-                MarkupStudioView(screenshot: screenshot) {
-                    Task { await store.refresh() }
+            .task(id: selectionKey()) { await refreshSavingsForSelection() }
+            .task(id: markupRequest) { handleMarkupRequest() }
+            .onChange(of: store.hasAccess) { _, allowed in
+                if allowed { handleMarkupRequest() }
+            }
+            .sheet(item: $presentation) { item in
+                switch item {
+                case .markup(let screenshot):
+                    NavigationStack {
+                        MarkupStudioView(screenshot: screenshot, store: store)
+                    }
+                case .share(let items):
+                    ShareSheet(items: items)
+                case .deck(let batch):
+                    DeckSendSheet(batch: batch)
                 }
-            }
-            .sheet(isPresented: $sharePresented) {
-                ShareSheet(items: sharedItems)
-            }
-            .sheet(item: $deckSubject) { batch in
-                DeckSendSheet(batch: batch)
             }
             .overlay(alignment: .bottom) {
                 if let notice {
                     noticeView(notice)
+                        .allowsHitTesting(false)
                 }
             }
     }
 
     @ViewBuilder
     private var content: some View {
-        if store.authorization == .denied || store.authorization == .restricted {
+        if !store.hasAccess {
             accessRecovery
         } else if store.screenshots.isEmpty {
             emptyState
@@ -68,18 +83,27 @@ struct ScreenshotReelView: View {
         }
     }
 
-    /// Denied or restricted photo access gets a real recovery path, never a
-    /// misleading empty screenshot state.
     private var accessRecovery: some View {
         ContentUnavailableView {
             Label("Photos Access Needed", systemImage: "lock.shield")
         } description: {
-            Text("BetterShot Mobile needs Photos access to show your screenshot reel. Nothing is ever written back to your library.")
+            Text("Allow Photos access to show your screenshot reel. BetterShot never writes to your library.")
         } actions: {
-            Button("Open Settings") {
-                openSettings()
+            if store.authorization == .notDetermined {
+                Button {
+                    Task { await store.requestAccess() }
+                } label: {
+                    Text("Enable Photos Access").frame(minHeight: 44)
+                }
+                .buttonStyle(.borderedProminent)
+            } else if store.authorization != .restricted {
+                Button {
+                    openSettings()
+                } label: {
+                    Text("Open Settings").frame(minHeight: 44)
+                }
+                .buttonStyle(.borderedProminent)
             }
-            .buttonStyle(.borderedProminent)
         }
     }
 
@@ -87,43 +111,135 @@ struct ScreenshotReelView: View {
         ContentUnavailableView {
             Label("No Screenshots", systemImage: "photo.stack")
         } description: {
-            Text("Take a screenshot and it appears here instantly. Photos access stays on device.")
+            Text(store.authorization == .limited
+                 ? "Allow more photos in Settings to see screenshots outside your selection."
+                 : "Take a screenshot and it will appear here automatically.")
         } actions: {
-            Button {
-                Task { await store.loadLatest() }
-            } label: {
-                Label("Refresh", systemImage: "arrow.clockwise")
+            if store.authorization == .limited {
+                Button {
+                    openSettings()
+                } label: {
+                    Text("Open Settings").frame(minHeight: 44)
+                }
+                .buttonStyle(.bordered)
             }
-            .buttonStyle(.bordered)
         }
     }
 
     private var reel: some View {
-        VStack(spacing: 12) {
-            targetBar
-            if store.authorization == .limited {
-                limitedBanner
-            }
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 12) {
-                    ForEach(store.screenshots) { screenshot in
-                        ScreenshotCard(
-                            screenshot: screenshot,
-                            badge: store.badge(for: screenshot.id),
-                            load: { await store.image(for: screenshot, targetSize: cardSize) }
-                        ) {
-                            store.toggle(screenshot.id)
-                        }
+        GeometryReader { proxy in
+            ScrollView {
+                VStack(spacing: 12) {
+                    if let screenshot = store.selected.first ?? store.screenshots.first {
+                        heroStage(screenshot, height: min(420, max(140, proxy.size.height * 0.48)))
+                    }
+                    filmstrip
+                    targetBar
+                    if store.authorization == .limited {
+                        limitedBanner
                     }
                 }
-                .padding(.horizontal)
+                .frame(maxWidth: 820)
+                .padding(.vertical, 10)
+                .frame(maxWidth: .infinity)
             }
-            if let savings {
-                savingsPill(savings)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                deliveryBar
+                    .padding(.vertical, 6)
+                    .frame(maxWidth: .infinity)
+                    .background(.regularMaterial)
             }
-            deliveryBar
         }
-        .padding(.vertical, 8)
+    }
+
+    private func heroStage(_ screenshot: ScreenshotLibraryStore.Screenshot, height: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                openMarkup(screenshot)
+            } label: {
+                ScreenshotPreview {
+                    await store.image(for: screenshot, targetSize: CGSize(width: 1600, height: 1600))
+                }
+                .id(screenshot.id)
+                .frame(maxWidth: .infinity)
+                .frame(height: height)
+                .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 18))
+                .clipShape(RoundedRectangle(cornerRadius: 18))
+                .contentShape(RoundedRectangle(cornerRadius: 18))
+                .overlay(alignment: .bottomTrailing) {
+                    Image(systemName: "pencil.tip")
+                        .padding(10)
+                        .background(.regularMaterial, in: Circle())
+                        .padding(10)
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Open screenshot in Markup Studio")
+            ViewThatFits(in: .horizontal) {
+                HStack { heroStatus; Spacer(); savingsStatus }
+                VStack(alignment: .leading, spacing: 6) {
+                    heroStatus
+                    savingsStatus
+                }
+            }
+            .font(.footnote.weight(.semibold))
+        }
+        .padding(.horizontal)
+    }
+
+    private var heroStatus: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) { shieldBadge; selectionBadge }
+            VStack(alignment: .leading, spacing: 4) { shieldBadge; selectionBadge }
+        }
+    }
+
+    private var shieldBadge: some View {
+        Label(autoRedact ? "Auto-Redact On" : "Auto-Redact Off",
+              systemImage: autoRedact ? "checkmark.shield.fill" : "shield.slash")
+            .foregroundStyle(autoRedact ? Color.green : Color.secondary)
+    }
+
+    private var selectionBadge: some View {
+        Text("\(store.orderedSelection.count) selected")
+            .monospacedDigit()
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(.quaternary, in: Capsule())
+    }
+
+    @ViewBuilder
+    private var savingsStatus: some View {
+        if let batch = prepared, preparedKey == selectionKey() {
+            let savings = DeckAgentSavings(
+                urls: store.orderedSelection.map { URL(fileURLWithPath: $0) },
+                originalBytes: batch.originalBytes, compactBytes: batch.compactBytes)
+            if let summary = savings.summary {
+                Text("\(DeckAgentSavings.compactSizeText(savings.originalBytes)) → \(summary)")
+                    .monospacedDigit()
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(.quaternary, in: Capsule())
+                    .accessibilityLabel(savings.accessibilitySummary ?? summary)
+            }
+        }
+    }
+
+    private var filmstrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            LazyHStack(spacing: 8) {
+                ForEach(store.screenshots) { screenshot in
+                    ScreenshotCard(
+                        screenshot: screenshot, badge: store.badge(for: screenshot.id),
+                        load: { await store.image(for: screenshot, targetSize: CGSize(width: 240, height: 320)) }
+                    ) {
+                        store.toggle(screenshot.id)
+                        impact()
+                    }
+                }
+            }
+            .padding(.horizontal)
+        }
     }
 
     private var targetBar: some View {
@@ -137,109 +253,73 @@ struct ScreenshotReelView: View {
             } label: {
                 Label(target.displayName, systemImage: "brain")
                     .font(.subheadline.weight(.semibold))
+                    .frame(minHeight: 44)
             }
             .accessibilityLabel("Target Agent")
+            .accessibilityValue(target.displayName)
             .onChange(of: target) { _, newValue in
                 MobileAgentPreferences.storeTarget(newValue)
-                prepared = nil
-                preparedKey = nil
-                Task { await refreshSavings() }
             }
             Spacer()
-            Button {
-                Task { await store.refresh() }
-            } label: {
-                Image(systemName: "arrow.clockwise")
-            }
-            .accessibilityLabel("Refresh screenshots")
-            .frame(minWidth: 44, minHeight: 44)
             if !store.orderedSelection.isEmpty {
-                Button("Clear") {
+                Button {
                     store.clearSelection()
+                } label: {
+                    Text("Clear").frame(minWidth: 44, minHeight: 44)
                 }
                 .font(.subheadline)
+                .accessibilityLabel("Clear selection")
             }
         }
         .padding(.horizontal)
     }
 
-    /// A clear banner for limited photo access, with the recovery path one
-    /// tap away.
     private var limitedBanner: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "photo.badge.checkmark")
-                .foregroundStyle(.secondary)
-            Text("Limited Photos access: only screenshots you selected appear.")
+        VStack(alignment: .leading, spacing: 0) {
+            Label("Only screenshots allowed in Photos settings appear.", systemImage: "photo.badge.checkmark")
                 .font(.footnote)
-            Spacer()
-            Button("Open Settings") {
+                .foregroundStyle(.secondary)
+            Button {
                 openSettings()
+            } label: {
+                Text("Open Settings").frame(minHeight: 44)
             }
             .font(.footnote.weight(.semibold))
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal)
-        .accessibilityElement(children: .combine)
     }
 
-    // MARK: Delivery
-
-    /// Adaptive delivery chrome: the full labeled bar when it fits, and a
-    /// stacked layout — primary full-width CTA plus a compact secondary
-    /// menu — when width or Dynamic Type crowds it. Touch targets stay at
-    /// 44 pt minimum either way.
     private var deliveryBar: some View {
         ViewThatFits(in: .horizontal) {
-            compactDeliveryBar
-            stackedDeliveryBar
+            deliveryRow(showCopyTitle: true, showOtherTitles: true)
+            deliveryRow(showCopyTitle: true, showOtherTitles: false)
+            deliveryRow(showCopyTitle: false, showOtherTitles: false)
         }
-        .padding(.horizontal)
+        .padding(.horizontal, 8)
     }
 
-    private var compactDeliveryBar: some View {
-        HStack(spacing: 12) {
+    private func deliveryRow(showCopyTitle: Bool, showOtherTitles: Bool) -> some View {
+        HStack(spacing: 4) {
             copyButton
-            shareButton
-            sendButton
+                .labelStyle(ReelActionLabelStyle(iconOnly: !showCopyTitle))
             markupButton
+                .labelStyle(ReelActionLabelStyle(iconOnly: !showOtherTitles))
+            shareButton
+                .labelStyle(ReelActionLabelStyle(iconOnly: !showOtherTitles))
+            sendButton
+                .labelStyle(ReelActionLabelStyle(iconOnly: !showOtherTitles))
             Menu {
                 proofCardButton
             } label: {
                 Image(systemName: "ellipsis.circle")
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
                     .accessibilityLabel("More Actions")
             }
+            .buttonStyle(.plain)
         }
-        .buttonStyle(.bordered)
-        .controlSize(.large)
-    }
-
-    private var stackedDeliveryBar: some View {
-        VStack(spacing: 10) {
-            copyButton
-                .frame(maxWidth: .infinity)
-            Menu {
-                Button {
-                    Task { await presentShare() }
-                } label: {
-                    Label("Share", systemImage: "square.and.arrow.up")
-                }
-                Button {
-                    Task { await presentDeckSend() }
-                } label: {
-                    Label("Send", systemImage: "macbook.and.iphone")
-                }
-                Button {
-                    studioSubject = store.selected.first ?? store.screenshots.first
-                } label: {
-                    Label("Markup", systemImage: "pencil.tip")
-                }
-                proofCardButton
-            } label: {
-                Label("More Actions", systemImage: "ellipsis.circle")
-                    .frame(maxWidth: .infinity)
-            }
-        }
-        .buttonStyle(.bordered)
-        .controlSize(.large)
+        .buttonStyle(.plain)
     }
 
     private var proofCardButton: some View {
@@ -255,8 +335,9 @@ struct ScreenshotReelView: View {
         Button {
             Task { await copyBundle() }
         } label: {
-            Label("Copy Bundle", systemImage: "doc.on.doc")
+            Label("Copy AI Bundle", systemImage: "doc.on.doc")
         }
+        .accessibilityLabel("Copy AI Bundle")
         .disabled(store.orderedSelection.isEmpty || preparing)
     }
 
@@ -266,6 +347,7 @@ struct ScreenshotReelView: View {
         } label: {
             Label("Share", systemImage: "square.and.arrow.up")
         }
+        .accessibilityLabel("Share")
         .disabled(store.orderedSelection.isEmpty || preparing)
     }
 
@@ -275,15 +357,19 @@ struct ScreenshotReelView: View {
         } label: {
             Label("Send", systemImage: "macbook.and.iphone")
         }
+        .accessibilityLabel("Send")
         .disabled(store.orderedSelection.isEmpty || preparing)
     }
 
     private var markupButton: some View {
         Button {
-            studioSubject = store.selected.first ?? store.screenshots.first
+            if let screenshot = store.selected.first ?? store.screenshots.first {
+                openMarkup(screenshot)
+            }
         } label: {
             Label("Markup", systemImage: "pencil.tip")
         }
+        .accessibilityLabel("Markup")
         .disabled(store.screenshots.isEmpty)
     }
 
@@ -293,19 +379,26 @@ struct ScreenshotReelView: View {
         }
     }
 
-    private func savingsPill(_ savings: DeckAgentSavings) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: "sparkle.magnifyingglass")
-            Text(pillText(savings))
-                .monospacedDigit()
+    private func openMarkup(_ screenshot: ScreenshotLibraryStore.Screenshot) {
+        impact()
+        presentation = .markup(screenshot)
+    }
+
+    private func handleMarkupRequest() {
+        guard let markupRequest, markupRequest == MobileShortcutRoute.shared.markupRequest,
+              store.hasAccess else { return }
+        store.refresh()
+        MobileShortcutRoute.shared.markupRequest = nil
+        if let newest = store.screenshots.first {
+            openMarkup(newest)
+        } else {
+            notice = "Take a screenshot to open it in Markup Studio."
         }
-        .font(.footnote.weight(.semibold))
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .liquidGlass()
-        .clipShape(Capsule())
-        .accessibilityLabel(savings.accessibilitySummary ?? "")
-        .transition(reduceMotion ? .opacity : .scale.combined(with: .opacity))
+    }
+
+    private func impact() {
+        guard !reduceMotion else { return }
+        UIImpactFeedbackGenerator(style: .soft).impactOccurred()
     }
 
     private func noticeView(_ text: String) -> some View {
@@ -318,19 +411,8 @@ struct ScreenshotReelView: View {
             .padding(.bottom, 12)
             .task {
                 try? await Task.sleep(for: .seconds(2))
-                notice = nil
+                if !Task.isCancelled { notice = nil }
             }
-    }
-
-    private var cardSize: CGSize {
-        CGSize(width: 148, height: 264)
-    }
-
-    /// The shared pill shape: `11.4 MB → 310 KB · -97%`, original size into
-    /// the Agent Toolkit savings summary.
-    private func pillText(_ savings: DeckAgentSavings) -> String {
-        guard let summary = savings.summary else { return "" }
-        return "\(DeckAgentSavings.compactSizeText(savings.originalBytes)) → \(summary)"
     }
 
     /// The prepared batch's images as share items, so the share sheet
@@ -388,6 +470,7 @@ struct ScreenshotReelView: View {
         let inputs = try await selectedInputs(options: options)
         try Task.checkCancellation()
         let exported = try await MobileBatchExporter.export(inputs, target: key.target, options: options)
+        try Task.checkCancellation()
         guard isCurrent(key) else { throw CancellationError() }
         guard let batch = exported else { return nil }
         prepared = batch
@@ -415,39 +498,14 @@ struct ScreenshotReelView: View {
     private static let redactionNotice = "Auto-redaction failed; nothing was exported"
 
     private func refreshSavings() async {
-        guard !Task.isCancelled else { return }
         let key = selectionKey()
-        guard !key.selection.isEmpty else {
-            savings = nil
-            preparing = false
-            return
-        }
-        preparing = true
-        defer {
-            if isCurrent(key) {
-                preparing = false
-            }
-        }
         do {
-            guard let batch = try await currentBatch() else {
-                guard isCurrent(key) else { return }
-                savings = nil
-                return
-            }
-            guard isCurrent(key) else { return }
-            savings = DeckAgentSavings(
-                urls: key.selection.map { URL(fileURLWithPath: $0) },
-                originalBytes: batch.originalBytes,
-                compactBytes: batch.compactBytes)
-        } catch is CancellationError {
-            return
+            _ = try await currentBatch()
         } catch is MobileSmartRedactor.RedactionError {
-            guard isCurrent(key) else { return }
-            savings = nil
+            guard !Task.isCancelled, isCurrent(key) else { return }
             notice = Self.redactionNotice
         } catch {
-            guard isCurrent(key) else { return }
-            savings = nil
+            // Delivery actions report errors when explicitly requested.
         }
     }
 
@@ -455,9 +513,7 @@ struct ScreenshotReelView: View {
         let key = selectionKey()
         preparing = true
         defer {
-            if isCurrent(key) {
-                preparing = false
-            }
+            preparing = false
         }
         do {
             guard let batch = try await currentBatch() else {
@@ -468,6 +524,9 @@ struct ScreenshotReelView: View {
             guard isCurrent(key) else { return }
             let written = AgentCaptureBatch.write(batch.pasteItems, metadata: includeMetadata)
             notice = written ? "AI bundle copied" : "Copy failed"
+            if !reduceMotion {
+                UINotificationFeedbackGenerator().notificationOccurred(written ? .success : .error)
+            }
         } catch is CancellationError {
             return
         } catch is MobileSmartRedactor.RedactionError {
@@ -483,28 +542,26 @@ struct ScreenshotReelView: View {
         let key = selectionKey()
         preparing = true
         defer {
-            if isCurrent(key) {
-                preparing = false
-            }
+            preparing = false
         }
         do {
+            let items: [Any]
             if proofCard {
                 let options = key.options
                 let inputs = try await selectedInputs(options: options)
-                let items = try await ProofCardRenderer.shareItems(for: inputs,
-                                                                   target: key.target, options: options)
-                guard isCurrent(key) else { return }
-                sharedItems = items
+                items = try await ProofCardRenderer.shareItems(for: inputs,
+                                                               target: key.target, options: options)
             } else {
                 guard let batch = try await currentBatch() else {
                     guard isCurrent(key) else { return }
                     notice = "Share needs a selection"
                     return
                 }
-                guard isCurrent(key) else { return }
-                sharedItems = shareItems(for: batch)
+                items = shareItems(for: batch)
             }
-            sharePresented = true
+            guard isCurrent(key) else { return }
+            impact()
+            presentation = .share(items)
         } catch is CancellationError {
             return
         } catch is MobileSmartRedactor.RedactionError {
@@ -520,9 +577,7 @@ struct ScreenshotReelView: View {
         let key = selectionKey()
         preparing = true
         defer {
-            if isCurrent(key) {
-                preparing = false
-            }
+            preparing = false
         }
         do {
             guard let batch = try await currentBatch() else {
@@ -531,7 +586,7 @@ struct ScreenshotReelView: View {
                 return
             }
             guard isCurrent(key) else { return }
-            deckSubject = batch
+            presentation = .deck(batch)
         } catch is CancellationError {
             return
         } catch is MobileSmartRedactor.RedactionError {
@@ -544,44 +599,79 @@ struct ScreenshotReelView: View {
     }
 }
 
-/// One reel card: thumbnail, ordered selection badge, and a 44 pt minimum
-/// touch target.
+private struct ReelActionLabelStyle: LabelStyle {
+    var iconOnly: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 5) {
+            configuration.icon
+            if !iconOnly { configuration.title }
+        }
+        .frame(minWidth: 44, minHeight: 44)
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
+        .contentShape(Rectangle())
+    }
+}
+
+private struct ScreenshotPreview: View {
+    let load: () async -> UIImage?
+    @State private var image: UIImage?
+    @State private var finished = false
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image).resizable().scaledToFit()
+            } else if finished {
+                Image(systemName: "photo").foregroundStyle(.secondary)
+            } else {
+                ProgressView()
+            }
+        }
+        .accessibilityHidden(true)
+        .task {
+            let loaded = await load()
+            guard !Task.isCancelled else { return }
+            image = loaded
+            finished = true
+        }
+    }
+}
+
 private struct ScreenshotCard: View {
     let screenshot: ScreenshotLibraryStore.Screenshot
     let badge: Int?
     let load: () async -> UIImage?
     let onTap: () -> Void
 
-    @State private var thumbnail: UIImage?
-
     var body: some View {
         Button(action: onTap) {
-            ZStack(alignment: .topTrailing) {
-                Group {
-                    if let thumbnail {
-                        Image(uiImage: thumbnail)
-                            .resizable()
-                            .scaledToFill()
-                    } else {
-                        Rectangle()
-                            .fill(.quaternary)
+            ScreenshotPreview(load: load)
+                .frame(width: 56, height: 76)
+                .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .overlay {
+                    if badge != nil {
+                        RoundedRectangle(cornerRadius: 8)
+                            .strokeBorder(Color.accentColor, lineWidth: 2)
                     }
                 }
-                .frame(width: 148, height: 264)
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                if let badge {
-                    Text("\(badge)")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(.white)
-                        .frame(minWidth: 24, minHeight: 24)
-                        .background(Circle().fill(.red))
-                        .padding(6)
+                .overlay(alignment: .topTrailing) {
+                    if let badge {
+                        Text("\(badge)")
+                            .font(.caption2.bold())
+                            .padding(4)
+                            .frame(minWidth: 20, minHeight: 20)
+                            .background(.regularMaterial, in: Circle())
+                            .padding(4)
+                    }
                 }
-            }
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Screenshot, \(badge.map { "badge \($0)" } ?? "unselected")")
-        .task { thumbnail = await load() }
+        .accessibilityLabel("Screenshot, \(screenshot.createdAt.formatted(date: .abbreviated, time: .shortened))")
+        .accessibilityValue(badge.map { "Selection \($0)" } ?? "Unselected")
+        .accessibilityAddTraits(badge == nil ? [] : .isSelected)
     }
 }
 

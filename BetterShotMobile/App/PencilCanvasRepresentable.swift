@@ -40,17 +40,18 @@ struct PencilCanvasRepresentable: UIViewRepresentable {
     let tool: MarkupTool
     let penColor: PenColor
     let pencilOnly: Bool
-    var onStrokeEnded: ((CGPoint) -> Void)?
+    let onUndoCheckpoint: (PKDrawing) -> Void
+    let onStrokeChanged: (CGPoint?) -> Void
 
     func makeUIView(context: Context) -> PKCanvasView {
         let view = PKCanvasView()
         view.delegate = context.coordinator
         view.backgroundColor = .clear
         view.isOpaque = false
+        view.isScrollEnabled = false
         view.drawing = drawing
         applyTool(to: view)
         view.drawingPolicy = activePolicy
-        context.coordinator.canvas = view
         context.coordinator.parent = self
         return view
     }
@@ -87,19 +88,25 @@ struct PencilCanvasRepresentable: UIViewRepresentable {
     }
 
     final class Coordinator: NSObject, PKCanvasViewDelegate {
-        weak var canvas: PKCanvasView?
         var parent: PencilCanvasRepresentable?
+        private var drawingBeforeGesture: PKDrawing?
+
+        func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) {
+            drawingBeforeGesture = canvasView.drawing
+        }
 
         func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
-            parent?.drawing = canvasView.drawing
+            guard let parent, parent.drawing != canvasView.drawing else { return }
+            if let drawingBeforeGesture {
+                parent.onUndoCheckpoint(drawingBeforeGesture)
+                self.drawingBeforeGesture = nil
+            }
+            parent.drawing = canvasView.drawing
             // The centroid of the newest stroke feeds the next voice pin
             // placement, so "talk while you circle" pins land on the
             // callout that was just drawn.
-            guard let handler = parent?.onStrokeEnded,
-                  let latest = canvasView.drawing.strokes.last else { return }
-            let bounds = latest.renderBounds
-            guard !bounds.isNull else { return }
-            handler(CGPoint(x: bounds.midX, y: bounds.midY))
+            let bounds = canvasView.drawing.strokes.last?.renderBounds
+            parent.onStrokeChanged(bounds.flatMap { $0.isNull ? nil : CGPoint(x: $0.midX, y: $0.midY) })
         }
     }
 }
@@ -110,7 +117,7 @@ struct PencilCanvasRepresentable: UIViewRepresentable {
 struct ShapeCaptureLayer: View {
     let tool: MarkupTool
     let imageSize: CGSize
-    @Binding var annotations: [MarkupAnnotations.Shape]
+    let onCommit: (MarkupAnnotations.Shape) -> Void
 
     @State private var start: CGPoint?
     @State private var current: CGPoint?
@@ -163,19 +170,21 @@ struct ShapeCaptureLayer: View {
     private func appendShape(from: CGPoint, to: CGPoint) {
         let width = max(imageSize.width, 1)
         let height = max(imageSize.height, 1)
-        let a = CGPoint(x: from.x / width, y: from.y / height)
-        let b = CGPoint(x: to.x / width, y: to.y / height)
+        let a = CGPoint(x: min(max(from.x / width, 0), 1), y: min(max(from.y / height, 0), 1))
+        let b = CGPoint(x: min(max(to.x / width, 0), 1), y: min(max(to.y / height, 0), 1))
         switch tool {
         case .arrow:
-            annotations.append(.arrow(.init(from: a, to: b)))
+            guard a != b else { return }
+            onCommit(.arrow(.init(from: a, to: b)))
         case .circle:
             let center = CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
-            let radius = max(abs(b.x - a.x), abs(b.y - a.y)) / 2
-            annotations.append(.circle(.init(center: center, radius: radius)))
+            let radius = hypot((b.x - a.x) * width, (b.y - a.y) * height) / (2 * min(width, height))
+            guard radius > 0 else { return }
+            onCommit(.circle(.init(center: center, radius: radius)))
         case .redact:
             let rect = rect(from: a, to: b)
             guard rect.width > 0.005, rect.height > 0.005 else { return }
-            annotations.append(.redaction(.init(rect: rect)))
+            onCommit(.redaction(.init(rect: rect)))
         default:
             break
         }

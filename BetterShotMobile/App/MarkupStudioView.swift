@@ -1,28 +1,27 @@
 import PencilKit
-import Photos
 import SwiftUI
 import UIKit
 
 /// The Apple Pencil markup studio: PencilKit ink with a finger/pencil
 /// policy, smart arrow, circle, and redaction shape tools, spatial voice
 /// pins numbered in speaking order (each carrying a 2x detail inset), and
-/// one-tap delivery of the finished capture. Direct manipulation, no
-/// modal dialogs; every touch target is at least 44 pt. Delivery goes
+/// one-tap delivery of the finished capture. Delivery goes
 /// through the same exporter pipeline every time — Copy, Share, and Send —
 /// so redaction, metadata stripping, and insets always apply.
 struct MarkupStudioView: View {
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     let screenshot: ScreenshotLibraryStore.Screenshot
-    var onChange: (() -> Void)? = nil
+    let store: ScreenshotLibraryStore
 
     @State private var drawing = PKDrawing()
     @State private var annotations: [MarkupAnnotations.Shape] = []
     @State private var tool: MarkupTool = .pen
     @State private var penColor: PenColor = .red
     /// Live from Settings: pencil-only inking keeps palms off the canvas.
-    @AppStorage(MobileAgentPreferences.pencilOnlyKey) private var pencilOnly = true
+    @AppStorage(MobileAgentPreferences.pencilOnlyKey) private var pencilOnly =
+        MobileAgentPreferences.pencilOnlyDefault
     @State private var pins: [VoicePin] = []
     @StateObject private var recorder = VoicePinRecorder()
     @State private var subjectImage: UIImage?
@@ -32,6 +31,27 @@ struct MarkupStudioView: View {
     @State private var sharedItems: [Any] = []
     @State private var deckBatch: MobileBatchExporter.ExportedBatch?
     @State private var notice: String?
+    @State private var clearPresented = false
+    @State private var imageLoadFailed = false
+    @State private var undoHistory: [Edit] = []
+
+    private enum Edit {
+        case ink(PKDrawing, centroid: CGPoint?)
+        case shape(centroid: CGPoint?)
+        case voicePin(centroid: CGPoint?)
+        case clear(UndoSnapshot)
+    }
+
+    private struct UndoSnapshot {
+        var drawing: PKDrawing
+        var annotations: [MarkupAnnotations.Shape]
+        var pins: [VoicePin]
+        var centroid: CGPoint?
+    }
+
+    private var hasMarkup: Bool {
+        !drawing.strokes.isEmpty || !annotations.isEmpty || !pins.isEmpty
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -45,12 +65,28 @@ struct MarkupStudioView: View {
         .navigationBarTitleDisplayMode(.inline)
         .navigationTitle("Markup Studio")
         .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Button {
+                    clearPresented = true
+                } label: {
+                    Label("Clear", systemImage: "trash")
+                        .frame(minWidth: 44, minHeight: 44)
+                }
+                .disabled(!hasMarkup)
+            }
             ToolbarItem(placement: .topBarTrailing) {
-                Button("Done") {
-                    onChange?()
+                Button {
                     dismiss()
+                } label: {
+                    Text("Done").frame(minWidth: 44, minHeight: 44)
                 }
             }
+        }
+        .alert("Clear Markup?", isPresented: $clearPresented) {
+            Button("Clear", role: .destructive) { clearMarkup() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This clears the ink, shapes, and Voice Pins on this screenshot. You can undo it.")
         }
         .task { await loadSubject() }
         .onDisappear { recorder.cancel() }
@@ -74,6 +110,16 @@ struct MarkupStudioView: View {
             ZStack {
                 if let subjectImage {
                     canvasStack(image: subjectImage, container: proxy.size)
+                } else if imageLoadFailed {
+                    VStack(spacing: 0) {
+                        Text("Screenshot unavailable on this device.")
+                        Button {
+                            Task { await loadSubject() }
+                        } label: {
+                            Text("Retry").frame(minWidth: 44, minHeight: 44)
+                        }
+                    }
+                    .foregroundStyle(.white)
                 } else {
                     ProgressView()
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -96,17 +142,34 @@ struct MarkupStudioView: View {
             Image(uiImage: image)
                 .resizable()
                 .frame(width: image.size.width, height: image.size.height)
+            Canvas { context, size in
+                context.withCGContext {
+                    MarkupAnnotations.render(annotations: annotations, in: $0,
+                                             pixelsWide: size.width, pixelsHigh: size.height)
+                }
+            }
+            .frame(width: image.size.width, height: image.size.height)
+            .allowsHitTesting(false)
             PencilCanvasRepresentable(
                 drawing: $drawing,
                 tool: tool,
                 penColor: penColor,
                 pencilOnly: pencilOnly,
-                onStrokeEnded: { centroid in
-                    lastStrokeCentroid = centroid
-                })
+                onUndoCheckpoint: { record(.ink($0, centroid: lastStrokeCentroid)) },
+                onStrokeChanged: { lastStrokeCentroid = $0 })
                 .frame(width: image.size.width, height: image.size.height)
-            ShapeCaptureLayer(tool: tool, imageSize: image.size, annotations: $annotations)
-                .frame(width: image.size.width, height: image.size.height)
+            ShapeCaptureLayer(tool: tool, imageSize: image.size) { shape in
+                record(.shape(centroid: lastStrokeCentroid))
+                annotations.append(shape)
+                let anchor: CGPoint
+                switch shape {
+                case .arrow(let arrow): anchor = arrow.to
+                case .circle(let circle): anchor = circle.center
+                case .redaction(let box): anchor = CGPoint(x: box.rect.midX, y: box.rect.midY)
+                }
+                lastStrokeCentroid = CGPoint(x: anchor.x * image.size.width, y: anchor.y * image.size.height)
+            }
+            .frame(width: image.size.width, height: image.size.height)
             pinOverlay(image: image)
         }
         .scaleEffect(scale)
@@ -127,42 +190,90 @@ struct MarkupStudioView: View {
     // MARK: Tools
 
     private var toolBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        ViewThatFits(in: .horizontal) {
             HStack(spacing: 10) {
-                toolButton(.pen, label: "Pen", icon: "pencil.tip")
-                if tool == .pen {
-                    colorButton(.red)
-                    colorButton(.amber)
-                    colorButton(.blue)
-                }
-                toolButton(.eraser, label: "Erase", icon: "eraser")
-                toolButton(.arrow, label: "Arrow", icon: "arrow.up.right")
-                toolButton(.circle, label: "Circle", icon: "circle")
-                toolButton(.redact, label: "Redact", icon: "rectangle.inset.filled")
-                Divider().frame(height: 24)
-                Toggle(isOn: $pencilOnly) {
-                    Label("Pencil Only", systemImage: "pencil.and.scribble")
-                }
-                .toggleStyle(.button)
-                .accessibilityLabel("Pencil Only")
-                micButton
+                tools
+                toolOptions
             }
-            .padding(.horizontal)
-            .padding(.vertical, 10)
+            VStack(spacing: 0) {
+                tools
+                toolOptions
+            }
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
+        .liquidGlass()
+        .clipShape(RoundedRectangle(cornerRadius: 20))
+        .padding(.horizontal, 6)
+        .padding(.vertical, 4)
+    }
+
+    private var tools: some View {
+        HStack(spacing: 2) {
+            toolButton(.pen, label: "Pen", icon: "pencil.tip")
+            toolButton(.eraser, label: "Eraser", icon: "eraser")
+            toolButton(.arrow, label: "Arrow", icon: "arrow.up.right")
+            toolButton(.circle, label: "Circle", icon: "circle")
+            toolButton(.redact, label: "Redact Box", icon: "rectangle.inset.filled")
+            micButton
+        }
+    }
+
+    private var toolOptions: some View {
+        HStack(spacing: 2) {
+            Button {
+                undo()
+            } label: {
+                Image(systemName: "arrow.uturn.backward")
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Undo")
+            .disabled(undoHistory.isEmpty)
+            if tool == .pen {
+                colorButton(.red)
+                colorButton(.amber)
+                colorButton(.blue)
+            }
+            Button {
+                pencilOnly.toggle()
+            } label: {
+                Group {
+                    if dynamicTypeSize.isAccessibilitySize {
+                        Image(systemName: pencilOnly ? "pencil.tip" : "hand.draw")
+                    } else {
+                        Text(pencilOnly ? "Pencil" : "Finger")
+                    }
+                }
+                .font(.footnote.weight(.semibold))
+                .padding(.horizontal, 6)
+                .frame(minWidth: 52, minHeight: 44)
+                .background(.quaternary, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Drawing input")
+            .accessibilityValue(pencilOnly ? "Pencil only" : "Finger or Pencil")
+            .accessibilityHint("Switch drawing input")
         }
     }
 
     private func toolButton(_ tool: MarkupTool, label: String, icon: String) -> some View {
         Button {
-            withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {
-                self.tool = tool
-            }
+            self.tool = tool
         } label: {
-            Label(label, systemImage: icon)
+            Image(systemName: icon)
+                .frame(minWidth: 44, minHeight: 44)
+                .background {
+                    if self.tool == tool {
+                        Circle().fill(Color.accentColor.opacity(0.18))
+                    }
+                }
+                .contentShape(Rectangle())
         }
-        .buttonStyle(.bordered)
-        .controlSize(.large)
-        .tint(self.tool == tool ? .red : .accentColor)
+        .buttonStyle(.plain)
+        .foregroundStyle(self.tool == tool ? Color.accentColor : Color.primary)
+        .accessibilityLabel(label)
         .accessibilityAddTraits(self.tool == tool ? .isSelected : [])
     }
 
@@ -172,14 +283,19 @@ struct MarkupStudioView: View {
         } label: {
             Circle()
                 .fill(Color(color.uiColor))
-                .frame(width: 24, height: 24)
+                .frame(width: 20, height: 20)
+                .padding(3)
                 .overlay {
-                    Circle().strokeBorder(.white, lineWidth: penColor == color ? 2 : 0)
+                    if penColor == color {
+                        Circle().strokeBorder(.primary, lineWidth: 2)
+                    }
                 }
                 .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(color.rawValue) pen")
+        .accessibilityAddTraits(penColor == color ? .isSelected : [])
     }
 
     private var micButton: some View {
@@ -188,11 +304,13 @@ struct MarkupStudioView: View {
         } label: {
             Image(systemName: recorder.state == .recording ? "stop.circle.fill" : "mic.circle")
                 .font(.title2)
-                .foregroundStyle(recorder.state == .recording ? .red : .accentColor)
+                .foregroundStyle(recorder.state == .recording ? .red : .primary)
                 .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(recorder.state == .recording ? "Stop Voice Pin" : "Add Voice Pin")
+        .disabled(subjectImage == nil)
     }
 
     // MARK: Pins
@@ -207,7 +325,7 @@ struct MarkupStudioView: View {
             .padding(.horizontal)
             .padding(.vertical, 6)
         }
-        .frame(height: 72)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private func pinEditor(_ pin: VoicePin) -> some View {
@@ -217,6 +335,7 @@ struct MarkupStudioView: View {
             TextField("Transcript", text: pinTextBinding(pin))
                 .textFieldStyle(.roundedBorder)
                 .frame(width: 220)
+                .frame(minHeight: 44)
         }
         .padding(8)
         .liquidGlass()
@@ -245,10 +364,10 @@ struct MarkupStudioView: View {
     private var deliveryBar: some View {
         ViewThatFits(in: .horizontal) {
             compactDeliveryBar
-            stackedDeliveryBar
+            compactDeliveryBar.labelStyle(.iconOnly)
         }
         .padding(.horizontal)
-        .padding(.vertical, 8)
+        .padding(.vertical, 3)
     }
 
     private var compactDeliveryBar: some View {
@@ -260,32 +379,8 @@ struct MarkupStudioView: View {
                 proofCardButton
             } label: {
                 Image(systemName: "ellipsis.circle")
+                    .frame(minWidth: 44, minHeight: 44)
                     .accessibilityLabel("More Actions")
-            }
-        }
-        .buttonStyle(.bordered)
-        .controlSize(.large)
-    }
-
-    private var stackedDeliveryBar: some View {
-        VStack(spacing: 10) {
-            copyButton
-                .frame(maxWidth: .infinity)
-            Menu {
-                Button {
-                    Task { await presentShare() }
-                } label: {
-                    Label("Share", systemImage: "square.and.arrow.up")
-                }
-                Button {
-                    Task { await presentDeckSend() }
-                } label: {
-                    Label("Send", systemImage: "macbook.and.iphone")
-                }
-                proofCardButton
-            } label: {
-                Label("More Actions", systemImage: "ellipsis.circle")
-                    .frame(maxWidth: .infinity)
             }
         }
         .buttonStyle(.bordered)
@@ -306,6 +401,7 @@ struct MarkupStudioView: View {
             Task { await copyBundle() }
         } label: {
             Label("Copy Bundle", systemImage: "doc.on.doc")
+                .frame(minWidth: 44, minHeight: 44)
         }
         .disabled(preparing || subjectImage == nil)
     }
@@ -315,6 +411,7 @@ struct MarkupStudioView: View {
             Task { await presentShare() }
         } label: {
             Label("Share", systemImage: "square.and.arrow.up")
+                .frame(minWidth: 44, minHeight: 44)
         }
         .disabled(preparing || subjectImage == nil
                   || (pins.isEmpty && annotations.isEmpty && drawing.strokes.isEmpty))
@@ -325,6 +422,7 @@ struct MarkupStudioView: View {
             Task { await presentDeckSend() }
         } label: {
             Label("Send", systemImage: "macbook.and.iphone")
+                .frame(minWidth: 44, minHeight: 44)
         }
         .disabled(preparing || subjectImage == nil)
     }
@@ -345,9 +443,48 @@ struct MarkupStudioView: View {
 
     // MARK: Actions
 
+    private func record(_ edit: Edit) {
+        if undoHistory.count == 40 { undoHistory.removeFirst() }
+        undoHistory.append(edit)
+    }
+
+    private func undo() {
+        guard let edit = undoHistory.popLast() else { return }
+        switch edit {
+        case .ink(let previous, let centroid):
+            drawing = previous
+            lastStrokeCentroid = centroid
+        case .shape(let centroid):
+            annotations.removeLast()
+            lastStrokeCentroid = centroid
+        case .voicePin(let centroid):
+            pins.removeLast()
+            lastStrokeCentroid = centroid
+        case .clear(let previous):
+            drawing = previous.drawing
+            annotations = previous.annotations
+            pins = previous.pins
+            lastStrokeCentroid = previous.centroid
+        }
+    }
+
+    private func clearMarkup() {
+        guard hasMarkup else { return }
+        record(.clear(UndoSnapshot(drawing: drawing, annotations: annotations,
+                                   pins: pins, centroid: lastStrokeCentroid)))
+        drawing = PKDrawing()
+        annotations = []
+        pins = []
+        lastStrokeCentroid = nil
+    }
+
     private func loadSubject() async {
         guard subjectImage == nil else { return }
-        subjectImage = await ScreenshotStoreBridge.fullImage(for: screenshot)
+        imageLoadFailed = false
+        let image = await store.fullImage(for: screenshot)
+        guard !Task.isCancelled else { return }
+        subjectImage = image
+        imageLoadFailed = image == nil
     }
 
     private func toggleRecording() async {
@@ -379,9 +516,8 @@ struct MarkupStudioView: View {
         }
         let pin = VoicePin(n: pins.count + 1, x: location.x, y: location.y,
                            aspectRatio: aspect, text: text)
-        withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {
-            pins.append(pin)
-        }
+        record(.voicePin(centroid: lastStrokeCentroid))
+        pins.append(pin)
         lastStrokeCentroid = nil
     }
 
@@ -529,25 +665,5 @@ private struct VoicePinBadge: View {
                 Circle().strokeBorder(.white, lineWidth: 2)
             }
             .accessibilityLabel("Voice pin \(number)")
-    }
-}
-
-/// Loads full-resolution markup subjects from the photo library without
-/// ever writing back.
-@MainActor
-enum ScreenshotStoreBridge {
-    static func fullImage(for screenshot: ScreenshotLibraryStore.Screenshot) async -> UIImage? {
-        let options = PHImageRequestOptions()
-        options.isNetworkAccessAllowed = false
-        options.deliveryMode = .highQualityFormat
-        return await withCheckedContinuation { continuation in
-            let manager = PHCachingImageManager()
-            manager.requestImage(for: screenshot.asset,
-                                 targetSize: CGSize(width: 8192, height: 8192),
-                                 contentMode: .aspectFit,
-                                 options: options) { image, _ in
-                continuation.resume(returning: image)
-            }
-        }
     }
 }

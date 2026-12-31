@@ -15,29 +15,57 @@ struct BetterShotMobileApp: App {
     }
 }
 
-/// One stack: the reel up front, the markup studio one push away, settings
-/// a sheet. Unchanged from iPhone compact widths through Duo and Fold
-/// widths to iPad regular widths.
 struct RootView: View {
+    @Environment(\.scenePhase) private var scenePhase
+    @AppStorage(MobileAgentPreferences.onboardingCompleteKey) private var onboardingComplete =
+        MobileAgentPreferences.onboardingCompleteDefault
+    @State private var store = ScreenshotLibraryStore()
     @State private var settingsPresented = false
+    @State private var settingsVisible = false
+    @State private var showOnboardingAfterSettings = false
+    @State private var shortcut = MobileShortcutRoute.shared
 
     var body: some View {
         NavigationStack {
-            ScreenshotReelView(settingsPresented: $settingsPresented)
-                .navigationTitle("BetterShot")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button {
-                            settingsPresented = true
-                        } label: {
-                            Label("Settings", systemImage: "gearshape")
+            if onboardingComplete {
+                ScreenshotReelView(
+                    store: store, settingsPresented: settingsPresented,
+                    markupRequest: scenePhase == .active && !settingsVisible ? shortcut.markupRequest : nil
+                )
+                    .navigationTitle("BetterShot")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button {
+                                settingsVisible = true
+                                settingsPresented = true
+                            } label: {
+                                Label("Settings", systemImage: "gearshape")
+                                    .frame(minWidth: 44, minHeight: 44)
+                            }
                         }
                     }
-                }
+            } else {
+                MobileOnboardingView(store: store) { onboardingComplete = true }
+            }
         }
-        .sheet(isPresented: $settingsPresented) {
-            MobileSettingsView()
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            if phase == .active { store.refresh() }
+        }
+        .onChange(of: shortcut.markupRequest) { _, request in
+            if request != nil { settingsPresented = false }
+        }
+        .sheet(isPresented: $settingsPresented, onDismiss: {
+            settingsVisible = false
+            if showOnboardingAfterSettings {
+                showOnboardingAfterSettings = false
+                onboardingComplete = false
+            }
+        }) {
+            MobileSettingsView {
+                showOnboardingAfterSettings = true
+                settingsPresented = false
+            }
         }
     }
 }

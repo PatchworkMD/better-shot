@@ -26,39 +26,50 @@ final class ScreenshotLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
 
     /// Selected asset local identifiers in selection order; that order is
     /// the paste order and the deck order.
-    var orderedSelection: [String] = []
+    private(set) var orderedSelection: [String] = []
 
     private let manager = PHCachingImageManager()
-    /// The live fetch result change details are computed against.
-    private var fetchResult: PHFetchResult<PHAsset>?
+    private var observingPhotos = false
+    private var didSelectInitialScreenshot = false
 
     override init() {
         super.init()
-        PHPhotoLibrary.shared().register(self)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(didTakeScreenshot),
+            name: UIApplication.userDidTakeScreenshotNotification, object: nil)
     }
 
     deinit {
+        NotificationCenter.default.removeObserver(self)
         PHPhotoLibrary.shared().unregisterChangeObserver(self)
+    }
+
+    var hasAccess: Bool {
+        authorization == .authorized || authorization == .limited
     }
 
     /// Requests photo access and fetches the latest screenshots. Authorized
     /// and limited libraries both surface the reel.
-    func loadLatest() async {
-        authorization = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
-        guard authorization == .authorized || authorization == .limited else {
-            screenshots = []
-            return
+    func requestAccess() async {
+        if authorization == .notDetermined {
+            _ = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
         }
-        refetch()
+        refresh()
     }
 
-    /// Manual refresh: re-reads the current authorization (which may have
-    /// changed in Settings while the app ran) and refetches the reel.
-    func refresh() async {
+    /// Recheck authorization on return from Settings, and always fetch the
+    /// latest assets so a newly saved screenshot can enter the limited query.
+    func refresh() {
         authorization = PHPhotoLibrary.authorizationStatus(for: .readWrite)
-        guard authorization == .authorized || authorization == .limited else {
+        guard hasAccess else {
             screenshots = []
+            orderedSelection = []
+            didSelectInitialScreenshot = false
             return
+        }
+        if !observingPhotos {
+            PHPhotoLibrary.shared().register(self)
+            observingPhotos = true
         }
         refetch()
     }
@@ -70,9 +81,15 @@ final class ScreenshotLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
         options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
         options.fetchLimit = 60
         let result = PHAsset.fetchAssets(with: .image, options: options)
-        fetchResult = result
         screenshots = Self.screenshots(from: result)
-        orderedSelection = orderedSelection.filter { id in screenshots.contains { $0.id == id } }
+        let availableIDs = Set(screenshots.map(\.id))
+        orderedSelection.removeAll { !availableIDs.contains($0) }
+        if !didSelectInitialScreenshot, let newest = screenshots.first {
+            didSelectInitialScreenshot = true
+            if orderedSelection.isEmpty {
+                orderedSelection = [newest.id]
+            }
+        }
     }
 
     // MARK: PHPhotoLibraryChangeObserver
@@ -80,17 +97,11 @@ final class ScreenshotLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
     /// Obj-C callback: stays nonisolated so it never inherits MainActor
     /// isolation, then hops to the main actor to apply the change.
     nonisolated func photoLibraryDidChange(_ changeInstance: PHChange) {
-        Task { @MainActor in
-            applyLibraryChange(changeInstance)
-        }
+        Task { @MainActor [weak self] in self?.refresh() }
     }
 
-    @MainActor private func applyLibraryChange(_ change: PHChange) {
-        guard let previous = fetchResult,
-              let details = change.changeDetails(for: previous) else { return }
-        fetchResult = details.fetchResultAfterChanges
-        screenshots = Self.screenshots(from: details.fetchResultAfterChanges)
-        orderedSelection = orderedSelection.filter { id in screenshots.contains { $0.id == id } }
+    @objc nonisolated private func didTakeScreenshot(_ notification: Notification) {
+        Task { @MainActor [weak self] in self?.refresh() }
     }
 
     private static func screenshots(from result: PHFetchResult<PHAsset>) -> [Screenshot] {

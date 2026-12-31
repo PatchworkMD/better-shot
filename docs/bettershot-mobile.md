@@ -4,27 +4,29 @@ BetterShot Mobile is the iOS companion to the BetterShot Mac app: an
 instant reel of your latest screenshots, Apple Pencil markup with spatial
 voice pins, and one-tap delivery of compact AI-ready bundles.
 
-Version 0.1.1 (2). iOS 17 or later.
+Version 0.1.2 (3). iOS 17 or later.
 
 ## The reel
 
-Open the app and the newest screenshots are already there. The reel reads
-photo library metadata only, so it appears immediately; nothing is ever
-written back to your library. The photo library is observed live, so new
-screenshots and deletions surface on their own, and a manual refresh is
-always one tap away. Limited photo access shows a clear banner instead of
-quietly hiding screenshots, and denied access opens a recovery path
-straight to Settings. Tap screenshots to select them in order (`1`, `2`,
-`3` badges), watch the live savings pill (`11.4 MB → 310 KB · -97%`) as
-the compact Agent Toolkit copy is prepared, and pick the target agent
-(Generic AI, Claude, Codex, Gemini, Custom) from the top bar.
+On first launch, enable Photos access, preview Smart Auto-Redact, and
+see how to set up shortcut controls. Use **Replay Onboarding** in Settings
+to revisit the guide.
+
+The reel updates when a screenshot is saved or the app returns to the
+foreground. It selects the newest available screenshot on first load,
+then keeps your tap order for Copy, Share, and Send. Tap the large preview
+to open Markup Studio. The savings pill compares the original size with
+the compact AI bundle. Use the target menu to set the bundle format.
+BetterShot reads the Photos library without writing to it. With limited
+access, the reel shows the screenshots you’ve allowed.
 
 ## Markup studio
 
-Push **Markup** to open the newest or first-selected screenshot.
+Tap the hero preview or **Markup** to edit the first selected screenshot.
 
-- **PencilKit ink** with red, amber, and blue pens. A Pencil Only toggle
-  keeps palms off the canvas; turn it off and fingers ink too.
+- **PencilKit ink** with red, amber, and blue pens. Finger drawing is on
+  by default on iPhone. iPad defaults to Pencil Only. Switch input from
+  the tool dock, undo individual edits, or tap **Clear** to clear the canvas.
 - **Smart shapes**: arrows, circles, and redaction boxes, captured as
   vectors and rendered at full resolution on export.
 - **Voice pins**: press the microphone and talk while you circle. Speech
@@ -67,8 +69,11 @@ never crowd, with touch targets of at least 44 pt.
   TLS, and every response read is bounded by an explicit timeout so a
   silent receiver can never hang a send.
 
-The Action Button, Control Center, and Back Tap can all open the reel
-through the BetterShot shortcut.
+In Shortcuts, add **Open BetterShot** to open the reel or **Markup Latest
+Screenshot** to go straight to the newest available screenshot. Assign the
+shortcut through Settings → Action Button on supported models,
+Settings → Accessibility → Touch → Back Tap, or the Shortcut control in
+Control Center on iOS 18 or later.
 
 ## Compression and privacy
 
@@ -78,8 +83,9 @@ metadata stripped (EXIF, GPS, XMP dropped), long edge capped (default
 explicit truncation count. Every tile ships — nothing is dropped to the
 first slice — and originals are never modified.
 
-Everything runs on device: OCR, redaction, and speech recognition. The
-only network traffic is the batch you explicitly send to a deck or relay.
+OCR, redaction, and speech recognition run on device. Copy uses the
+device’s local clipboard. Use Share or Send to deliver the batch outside
+BetterShot.
 The paired bearer token lives only in this device's Keychain, and the app
 declares its privacy surface in `PrivacyInfo.xcprivacy`: no tracking, no
 collection, UserDefaults as the only required-reason API.

@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import ImageIO
+import SwiftUI
 import UniformTypeIdentifiers
 
 @main
@@ -11,11 +12,12 @@ struct BetterShotMobileCoreCheck {
         redactorPatterns()
         try redactionFailClosed()
         preferencesControlExportOptions()
+        onboardingAndDrawingDefaults()
         try agentToolkitShim()
         try chunkedHTTPBody()
         proofCardMetrics()
         batchCacheKey()
-        print("PASS mobile inset math, manifest wire format with per-tile and per-inset sha256 integrity, fail-closed full-line secret redaction, preferences-driven export options, Agent Toolkit shim invariants, chunked HTTP decoding, Proof Card metrics, and batch cache invalidation")
+        print("PASS mobile inset math, manifest integrity, fail-closed redaction, live export preferences, onboarding persistence, phone and iPad drawing defaults, Agent Toolkit invariants, HTTP decoding, Proof Card metrics, and batch cache invalidation")
     }
 
     /// Detail insets: bounds clamping, aspect-keeping 2x zoom crops, and
@@ -282,6 +284,37 @@ struct BetterShotMobileCoreCheck {
         precondition(!options.includeOCR, "OCR: \(options)")
         precondition(!options.includeMetadata, "metadata: \(options)")
         precondition(!options.autoRedact, "auto-redact: \(options)")
+    }
+
+    static func onboardingAndDrawingDefaults() {
+        let suiteName = "BetterShotMobileCoreCheck.onboarding"
+        guard let defaults = UserDefaults(suiteName: suiteName) else {
+            preconditionFailure("could not create an isolated defaults suite")
+        }
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let onboardingKey = MobileAgentPreferences.onboardingCompleteKey
+        func onboarding() -> AppStorage<Bool> {
+            AppStorage(wrappedValue: MobileAgentPreferences.onboardingCompleteDefault, onboardingKey, store: defaults)
+        }
+        precondition(!onboarding().wrappedValue, "onboarding should appear on first launch")
+        onboarding().wrappedValue = true
+        precondition(onboarding().wrappedValue, "Skip and Start should persist completion")
+        onboarding().wrappedValue = false
+        precondition(!onboarding().wrappedValue, "Replay should show onboarding again")
+
+        let pencilKey = MobileAgentPreferences.pencilOnlyKey
+        func drawingInput(isPhone: Bool) -> AppStorage<Bool> {
+            AppStorage(wrappedValue: MobileAgentPreferences.pencilOnlyDefault(isPhone: isPhone),
+                       pencilKey, store: defaults)
+        }
+        precondition(!drawingInput(isPhone: true).wrappedValue, "iPhone should allow finger drawing")
+        precondition(drawingInput(isPhone: false).wrappedValue, "iPad should default to Pencil Only")
+        drawingInput(isPhone: true).wrappedValue = true
+        precondition(drawingInput(isPhone: true).wrappedValue, "honor an explicit Pencil Only preference")
+        drawingInput(isPhone: false).wrappedValue = false
+        precondition(!drawingInput(isPhone: false).wrappedValue, "honor an explicit finger input preference")
     }
 
     static func chunkedHTTPBody() throws {

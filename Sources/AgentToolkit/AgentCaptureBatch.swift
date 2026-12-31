@@ -153,7 +153,7 @@ enum AgentCaptureBatch {
             .map { section(for: $0.element, index: $0.offset, metadata: metadata) }
             .joined(separator: "\n\n")
         pasteItems.append([UTType.utf8PlainText.identifier: Data(summary.utf8)])
-        pasteboard.setItems(pasteItems)
+        pasteboard.setItems(pasteItems, options: [.localOnly: true])
         return true
     }
     #endif

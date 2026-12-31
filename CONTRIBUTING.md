@@ -141,6 +141,14 @@ Trace the user action through its callers, storage, preview, and export before
 editing. Reuse existing helpers and native controls; fix shared behavior where
 all affected callers meet. Keep unrelated cleanup out of the diff.
 
+### BetterShot Mobile
+
+Run `xcodegen generate` from `BetterShotMobile/` after updating its
+`project.yml`. The generated project stays local. The first-run guide
+and reel share one Photos store, and the Markup Latest Screenshot intent
+opens the newest accessible asset through the same Markup Studio sheet.
+Use `scripts/run-checks.sh` for the mobile core and structural checks.
+
 ### Capture and saving
 
 The screenshot path runs through `ShortcutService`, `CaptureOrchestrator`,

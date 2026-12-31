@@ -6,12 +6,14 @@ import SwiftUI
 /// device Keychain, never in UserDefaults.
 struct MobileSettingsView: View {
     @Environment(\.dismiss) private var dismiss
+    let replayOnboarding: () -> Void
 
     @AppStorage(AgentToolkitSettings.longEdgeKey) private var longEdge = AgentToolkitSettings.defaultLongEdge
     @AppStorage(AgentToolkitSettings.includeOCRKey) private var includeOCR = true
     @AppStorage(AgentToolkitSettings.includeMetadataKey) private var includeMetadata = true
     @AppStorage(MobileAgentPreferences.autoRedactKey) private var autoRedact = true
-    @AppStorage(MobileAgentPreferences.pencilOnlyKey) private var pencilOnlyDefault = true
+    @AppStorage(MobileAgentPreferences.pencilOnlyKey) private var pencilOnly =
+        MobileAgentPreferences.pencilOnlyDefault
     @AppStorage(MobileAgentPreferences.relayURLKey) private var relayURL = ""
     @AppStorage(MobileAgentPreferences.deckTLSKey) private var deckTLS = false
     /// Keychain-backed; @State seeds once from the Keychain and every
@@ -32,13 +34,20 @@ struct MobileSettingsView: View {
                     Stepper("Long edge \(longEdge) px", value: $longEdge, in: 768...3136, step: 256)
                     Toggle("Include OCR", isOn: $includeOCR)
                     Toggle("Include Metadata", isOn: $includeMetadata)
-                    Toggle("Auto-Redact", isOn: $autoRedact)
+                    Toggle("Smart Auto-Redact", isOn: $autoRedact)
                 }
                 Section("Markup") {
-                    Toggle("Pencil Only", isOn: $pencilOnlyDefault)
+                    Toggle("Pencil Only", isOn: $pencilOnly)
                     Text("Pencil-only inking keeps palms off the canvas; fingers stay for everything else.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
+                }
+                Section("Help") {
+                    Button("Replay Onboarding") {
+                        MobileAgentPreferences.storeTarget(target)
+                        replayOnboarding()
+                    }
+                    .frame(minHeight: 44)
                 }
                 Section("Deck Relay") {
                     TextField("Batch endpoint URL", text: $relayURL)
