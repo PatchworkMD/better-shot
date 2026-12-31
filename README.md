@@ -53,6 +53,19 @@ subtitles and teleprompter speech tracking need macOS 26.
 
 Original captures and source recordings are never modified.
 
+## BetterShot Mobile
+
+BetterShot Mobile (iOS 17+, [`docs/bettershot-mobile.md`](docs/bettershot-mobile.md))
+is an iPhone and iPad companion: a live screenshot reel with a tap-to-markup
+preview, finger and Apple Pencil drawing with on-device voice pins and 2x detail insets,
+auto-redaction of API keys, tokens, emails, and phone numbers, and one-tap
+delivery of compact AI bundles with Voice Pin and OCR context in Copy and
+Share. Bundles can also be sent over the local
+network to a BetterShot Mac deck through the
+[`_bettershot-deck._tcp`](docs/bettershot-mobile.md) wire contract. It
+shares `Sources/AgentToolkit/` with the Mac app, one checkout, zero
+duplication.
+
 <details>
 <summary>See the video editor</summary>
 

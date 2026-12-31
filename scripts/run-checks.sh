@@ -35,6 +35,14 @@ else
     failed=1
 fi
 
+if python3 -I scripts/check-bettershot-mobile.py . >"$out/MobileStructureCheck.run" 2>&1; then
+    echo "PASS MobileStructureCheck: $(tail -1 "$out/MobileStructureCheck.run")"
+else
+    echo "FAIL (run) MobileStructureCheck"
+    cat "$out/MobileStructureCheck.run"
+    failed=1
+fi
+
 if command -v node >/dev/null 2>&1 && [ -f bettershot-landing/scripts/share-check.mts ]; then
     if (cd bettershot-landing && node scripts/share-check.mts) >"$out/ShareOriginCheck.run" 2>&1; then
         echo "PASS ShareOriginCheck: $(tail -1 "$out/ShareOriginCheck.run")"

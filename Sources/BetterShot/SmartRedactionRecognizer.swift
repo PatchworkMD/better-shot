@@ -75,12 +75,8 @@ nonisolated enum SmartRedactionRecognizer {
         let textRange = NSRange(text.startIndex..<text.endIndex, in: text)
         var ranges: [Range<String.Index>] = []
 
-        for rule in regexRules {
-            guard let regex = try? NSRegularExpression(pattern: rule.pattern, options: [.caseInsensitive]) else {
-                continue
-            }
-
-            for match in regex.matches(in: text, range: textRange) {
+        for rule in compiledRules {
+            for match in rule.regex.matches(in: text, range: textRange) {
                 guard let range = Range(match.range, in: text),
                       rule.accepts(String(text[range])) else {
                     continue
@@ -97,24 +93,46 @@ nonisolated enum SmartRedactionRecognizer {
         return mergedRanges(ranges, in: text)
     }
 
-    nonisolated private static var regexRules: [RegexRule] {
-        [
-            RegexRule(#"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b"#),
-            RegexRule(#"\bhttps?://[^\s<>"']+"#),
-            RegexRule(#"\bwww\.[^\s<>"']+"#),
-            RegexRule(#"\b\d{1,3}(?:\.\d{1,3}){3}\b"#, accepts: isLikelyIPv4Address),
-            RegexRule(#"\b(?:\+?\d[\d\s().-]{7,}\d)\b"#, accepts: isLikelyPhoneNumber),
-            RegexRule(#"\b(?:\d[ -]*?){13,19}\b"#, accepts: isLikelyPaymentCard),
-            RegexRule(#"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b"#),
-            RegexRule(#"\b(?:sk|pk|rk|ghp|gho|ghu|github_pat|xox[baprs]?|AKIA|ASIA|AIza|ya29)[A-Za-z0-9_-]{8,}\b"#),
-            RegexRule(#"\b[A-Za-z0-9_-]{24,}\b"#, accepts: isLikelyOpaqueToken)
-        ]
+    /// Immutable compiled regex table. `NSRegularExpression` is documented
+    /// safe for concurrent matching and carries no mutable shared state, so
+    /// the table is built once instead of recompiled for every line.
+    nonisolated private struct CompiledRegex: @unchecked Sendable {
+        let regex: NSRegularExpression
+        let accepts: @Sendable (String) -> Bool
+
+        init?(_ pattern: String, accepts: @escaping @Sendable (String) -> Bool = { _ in true }) {
+            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
+                return nil
+            }
+            self.regex = regex
+            self.accepts = accepts
+        }
     }
 
+    nonisolated private static let regexRules: [RegexRule] = [
+        RegexRule(#"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b"#),
+        RegexRule(#"\bhttps?://[^\s<>"']+"#),
+        RegexRule(#"\bwww\.[^\s<>"']+"#),
+        RegexRule(#"\b\d{1,3}(?:\.\d{1,3}){3}\b"#, accepts: isLikelyIPv4Address),
+        RegexRule(#"\b(?:\+?\d[\d\s().-]{7,}\d)\b"#, accepts: isLikelyPhoneNumber),
+        RegexRule(#"\b(?:\d[ -]*?){13,19}\b"#, accepts: isLikelyPaymentCard),
+        RegexRule(#"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b"#),
+        RegexRule(#"\b(?:sk|pk|rk|ghp|gho|ghu|github_pat|xox[baprs]?|AKIA|ASIA|AIza|ya29)[A-Za-z0-9_-]{8,}\b"#),
+        RegexRule(#"\b[A-Za-z0-9_-]{24,}\b"#, accepts: isLikelyOpaqueToken)
+    ]
+
+    nonisolated private static let compiledRules: [CompiledRegex] = regexRules.compactMap { rule in
+        CompiledRegex(rule.pattern, accepts: rule.accepts)
+    }
+
+    nonisolated private static let secretValueRegex: CompiledRegex? = CompiledRegex(
+        #"\b(password|passcode|secret|api\s*key|access\s*key|client\s*secret|private\s*key|authorization|bearer|token)\b\s*[:=]\s*\S+"#
+    )
+
     nonisolated private static func secretValueRange(in text: String) -> Range<String.Index>? {
-        let pattern = #"\b(password|passcode|secret|api\s*key|access\s*key|client\s*secret|private\s*key|authorization|bearer|token)\b\s*[:=]\s*\S+"#
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
-              let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..<text.endIndex, in: text)),
+        guard let rule = secretValueRegex,
+              let match = rule.regex.firstMatch(in: text,
+                                                range: NSRange(text.startIndex..<text.endIndex, in: text)),
               let matchRange = Range(match.range, in: text) else {
             return nil
         }

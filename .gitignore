@@ -24,6 +24,9 @@ Package.resolved
 !.vscode/extensions.json
 .idea
 
+# Generated mobile project
+BetterShotMobile.xcodeproj/
+
 # Release builds
 release/
 build-arm64/
@@ -39,7 +42,9 @@ scripts/
 !/scripts/dmg-background.swift
 !/scripts/generate-cap-3d-reference.py
 !/scripts/check-sf-symbols.py
+!/scripts/check-bettershot-mobile.py
+!/scripts/generate-appicon.py
 
-# Claude Code local worktrees (shared CLAUDE.md is tracked)
+# Local coding-agent worktrees (shared CLAUDE.md is tracked)
 .claude/worktrees/
 .build-release/
