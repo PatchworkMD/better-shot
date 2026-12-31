@@ -111,12 +111,13 @@ struct PencilCanvasRepresentable: UIViewRepresentable {
     }
 }
 
-/// SwiftUI drag layer above the canvas. While a shape tool is active it
+/// Committed shapes and the drag preview above the ink. While a shape tool is active it
 /// records one drag as a normalized vector annotation; while pen or eraser
 /// is active it lets every touch through to the canvas below.
 struct ShapeCaptureLayer: View {
     let tool: MarkupTool
     let imageSize: CGSize
+    let annotations: [MarkupAnnotations.Shape]
     let onCommit: (MarkupAnnotations.Shape) -> Void
 
     @State private var start: CGPoint?
@@ -124,12 +125,20 @@ struct ShapeCaptureLayer: View {
 
     var body: some View {
         ZStack {
+            Canvas { context, size in
+                context.withCGContext {
+                    MarkupAnnotations.render(annotations: annotations, in: $0,
+                                             pixelsWide: size.width, pixelsHigh: size.height)
+                }
+            }
+            .accessibilityHidden(true)
             if let start, let current {
                 previewShape(from: start, to: current)
                     .stroke(Color.red, style: StrokeStyle(lineWidth: 4, lineCap: .round))
             }
         }
         .frame(width: max(imageSize.width, 1), height: max(imageSize.height, 1))
+        .clipped()
         .contentShape(Rectangle())
         .gesture(
             DragGesture(minimumDistance: 0)

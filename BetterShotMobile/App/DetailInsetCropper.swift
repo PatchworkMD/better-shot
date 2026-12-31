@@ -34,32 +34,11 @@ enum DetailInsetCropper {
         }
     }
 
-    /// The normalized inset rect for `pin` in a `width / height` source,
-    /// zoomed `zoom` times (>= 1) and clamped to the image bounds.
-    static func insetRect(for pin: Pin, aspectRatio: Double, zoom: Double = 2) -> NormalizedRect {
-        let zoom = max(1, zoom)
-        let ratio = min(max(aspectRatio, 0.1), 10)
-        // The long edge shrinks by the zoom factor; the short edge follows
-        // the source aspect so the crop is never stretched.
-        let longEdge = 1 / zoom
-        var width: Double
-        var height: Double
-        if ratio >= 1 {
-            width = longEdge
-            height = longEdge / ratio
-        } else {
-            height = longEdge
-            width = longEdge * ratio
-        }
-        // A pin with a radius grows the crop until it covers the callout,
-        // capped at the full image.
-        let minimum = pin.radius * 2
-        if minimum > 0 {
-            let scale = min(1 / max(width, height), max(1, minimum / min(width, height)))
-            width *= scale
-            height *= scale
-        }
-        return clampedCenteredRect(centerX: pin.x, centerY: pin.y, width: width, height: height)
+    /// Zooms by the same fraction along each source axis. Converting back
+    /// to pixels then preserves the source aspect ratio.
+    static func insetRect(for pin: Pin, zoom: Double = 2) -> NormalizedRect {
+        let side = max(1 / max(1, zoom), pin.radius * 2)
+        return clampedCenteredRect(centerX: pin.x, centerY: pin.y, width: side, height: side)
     }
 
     /// The rect a pin's radius already covers exactly, for pins dropped on

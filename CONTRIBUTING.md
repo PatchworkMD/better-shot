@@ -148,6 +148,9 @@ Run `xcodegen generate` from `BetterShotMobile/` after updating its
 and reel share one Photos store, and the Markup Latest Screenshot intent
 opens the newest accessible asset through the same Markup Studio sheet.
 Use `scripts/run-checks.sh` for the mobile core and structural checks.
+Keep the Markup Studio canvas and export on the same shape renderer.
+Copy, Share, and Send must use the prepared mobile batch so redaction
+runs before delivery.
 
 ### Capture and saving
 

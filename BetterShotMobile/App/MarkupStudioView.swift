@@ -142,14 +142,6 @@ struct MarkupStudioView: View {
             Image(uiImage: image)
                 .resizable()
                 .frame(width: image.size.width, height: image.size.height)
-            Canvas { context, size in
-                context.withCGContext {
-                    MarkupAnnotations.render(annotations: annotations, in: $0,
-                                             pixelsWide: size.width, pixelsHigh: size.height)
-                }
-            }
-            .frame(width: image.size.width, height: image.size.height)
-            .allowsHitTesting(false)
             PencilCanvasRepresentable(
                 drawing: $drawing,
                 tool: tool,
@@ -158,7 +150,7 @@ struct MarkupStudioView: View {
                 onUndoCheckpoint: { record(.ink($0, centroid: lastStrokeCentroid)) },
                 onStrokeChanged: { lastStrokeCentroid = $0 })
                 .frame(width: image.size.width, height: image.size.height)
-            ShapeCaptureLayer(tool: tool, imageSize: image.size) { shape in
+            ShapeCaptureLayer(tool: tool, imageSize: image.size, annotations: annotations) { shape in
                 record(.shape(centroid: lastStrokeCentroid))
                 annotations.append(shape)
                 let anchor: CGPoint
@@ -505,7 +497,6 @@ struct MarkupStudioView: View {
     }
 
     private func addPin(text: String) {
-        let aspect = subjectAspect
         let location: CGPoint
         if let centroid = lastStrokeCentroid, let subjectImage {
             let width = max(subjectImage.size.width, 1)
@@ -514,34 +505,25 @@ struct MarkupStudioView: View {
         } else {
             location = CGPoint(x: 0.5, y: 0.5)
         }
-        let pin = VoicePin(n: pins.count + 1, x: location.x, y: location.y,
-                           aspectRatio: aspect, text: text)
+        let pin = VoicePin(n: pins.count + 1, x: location.x, y: location.y, text: text)
         record(.voicePin(centroid: lastStrokeCentroid))
         pins.append(pin)
         lastStrokeCentroid = nil
     }
 
-    private var subjectAspect: Double {
-        guard let subjectImage,
-              subjectImage.size.height > 0 else { return 1 }
-        return subjectImage.size.width / subjectImage.size.height
-    }
-
-    /// Full-resolution compose: screenshot, vector shapes, and PencilKit
-    /// ink, with pin coordinates converted to the image's normalized
-    /// space.
+    /// Full-resolution compose in the same layer order as the canvas.
     private func compose(image: UIImage) -> UIImage {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         let renderer = UIGraphicsImageRenderer(size: image.size, format: format)
         return renderer.image { context in
             image.draw(at: .zero)
+            let ink = drawing.image(from: CGRect(origin: .zero, size: image.size), scale: 1)
+            ink.draw(at: .zero)
             MarkupAnnotations.render(annotations: annotations,
                                       in: context.cgContext,
                                       pixelsWide: Double(image.size.width),
                                       pixelsHigh: Double(image.size.height))
-            let ink = drawing.image(from: CGRect(origin: .zero, size: image.size), scale: 1)
-            ink.draw(at: .zero)
         }
     }
 
@@ -624,7 +606,7 @@ struct MarkupStudioView: View {
                     notice = "Share needs the screenshot"
                     return
                 }
-                sharedItems = shareItems(for: batch)
+                sharedItems = batch.shareItems
             }
             sharePresented = true
         } catch is MobileSmartRedactor.RedactionError {
@@ -632,22 +614,6 @@ struct MarkupStudioView: View {
         } catch {
             notice = proofCard ? "Proof Card failed" : "Share failed"
         }
-    }
-
-    /// The share sheet's items: the prepared batch's images, never raw
-    /// `compose(image:)` output.
-    private func shareItems(for batch: MobileBatchExporter.ExportedBatch) -> [Any] {
-        var items: [Any] = []
-        for item in batch.pasteItems {
-            if case .capture(let capture) = item {
-                for part in capture.image.parts {
-                    if let image = UIImage(data: part.bytes) {
-                        items.append(image)
-                    }
-                }
-            }
-        }
-        return items
     }
 }
 

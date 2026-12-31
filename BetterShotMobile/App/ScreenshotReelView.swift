@@ -415,22 +415,6 @@ struct ScreenshotReelView: View {
             }
     }
 
-    /// The prepared batch's images as share items, so the share sheet
-    /// carries exactly what Copy and Send carry.
-    private func shareItems(for batch: MobileBatchExporter.ExportedBatch) -> [Any] {
-        var items: [Any] = []
-        for item in batch.pasteItems {
-            if case .capture(let capture) = item {
-                for part in capture.image.parts {
-                    if let image = UIImage(data: part.bytes) {
-                        items.append(image)
-                    }
-                }
-            }
-        }
-        return items
-    }
-
     /// Snapshots the current selection, target, and live preferences so every
     /// async result can be checked against the state it was built for.
     private func selectionKey() -> BatchCacheKey {
@@ -557,7 +541,7 @@ struct ScreenshotReelView: View {
                     notice = "Share needs a selection"
                     return
                 }
-                items = shareItems(for: batch)
+                items = batch.shareItems
             }
             guard isCurrent(key) else { return }
             impact()

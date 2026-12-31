@@ -107,6 +107,16 @@ enum MobileSmartRedactor {
         }
     }
 
+    /// Keeps the same whole-line redaction policy for delivered OCR and transcripts.
+    nonisolated static func redactedText(_ text: String) -> String {
+        text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+            .map { line in
+                let content = String(line)
+                return matches(in: content).isEmpty ? content : "[Redacted]"
+            }
+            .joined(separator: "\n")
+    }
+
     /// Converts recognized lines with secret matches into redaction rects.
     /// Every line that carries a secret is covered by one box spanning the
     /// full recognized line bounding box plus generous padding, instead of

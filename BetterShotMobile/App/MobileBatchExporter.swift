@@ -38,6 +38,10 @@ enum MobileBatchExporter {
 
         var batchId: String { manifest.batchId }
         var id: String { batchId }
+
+        var shareItems: [Any] {
+            MobileCaptureShare.items(from: pasteItems) { UIImage(data: $0) }
+        }
     }
 
     /// Encodes the whole batch in input order. Order is the paste order and
@@ -125,12 +129,17 @@ enum MobileBatchExporter {
 
             // Markdown context: OCR summary first, then numbered pins in
             // speaking order.
+            let pins = input.pins.map { pin in
+                let text = input.redact ? MobileSmartRedactor.redactedText(pin.text) : pin.text
+                return MobileBatchManifest.Pin(n: pin.n, x: pin.x, y: pin.y, text: text)
+            }
             var lines: [String] = []
             if input.includeOCR {
                 let recognized = (try? AgentOCRRecognizer.recognize(firstTile.bytes)) ?? ""
-                if !recognized.isEmpty { lines.append(recognized) }
+                let text = input.redact ? MobileSmartRedactor.redactedText(recognized) : recognized
+                if !text.isEmpty { lines.append(text) }
             }
-            for pin in input.pins where !pin.text.isEmpty {
+            for pin in pins where !pin.text.isEmpty {
                 lines.append("\(pin.n). \(pin.text)")
             }
             let markdown = lines.joined(separator: "\n")
@@ -167,7 +176,7 @@ enum MobileBatchExporter {
                                              bytes: entry.part.bytes.count,
                                              sha256: MobileBatchManifest.sha256Hex(entry.part.bytes))
                 },
-                pins: input.pins.map { MobileBatchManifest.Pin(n: $0.n, x: $0.x, y: $0.y, text: $0.text) },
+                pins: pins,
                 insets: insets)
             manifestCaptures.append(manifestCapture)
             captures.append(ExportedCapture(id: input.id,

@@ -87,14 +87,12 @@ struct VoicePin: Identifiable, Codable, Equatable, Sendable {
     var text: String
     var insetRect: DetailInsetCropper.NormalizedRect?
 
-    init(n: Int, x: Double, y: Double, aspectRatio: Double,
-         radius: Double = 0, text: String = "") {
+    init(n: Int, x: Double, y: Double, radius: Double = 0, text: String = "") {
         self.id = UUID()
         self.n = max(1, n)
         self.x = x
         self.y = y
         self.text = text
-        self.insetRect = DetailInsetCropper.insetRect(for: .init(x: x, y: y, radius: radius),
-                                                      aspectRatio: aspectRatio)
+        self.insetRect = DetailInsetCropper.insetRect(for: .init(x: x, y: y, radius: radius))
     }
 }

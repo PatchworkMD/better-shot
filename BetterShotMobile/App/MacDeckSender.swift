@@ -74,20 +74,6 @@ enum MacDeckSender {
     /// Ceiling for one deck response read, start to finish.
     static let readTimeout: TimeInterval = 20
 
-    /// Resumes a continuation exactly once across repeated state updates.
-    final class OnceResume: @unchecked Sendable {
-        private let lock = NSLock()
-        private var done = false
-
-        func run(_ body: () -> Void) {
-            lock.lock()
-            defer { lock.unlock() }
-            guard !done else { return }
-            done = true
-            body()
-        }
-    }
-
     /// Latches when the read deadline fires, so a receive that fails
     /// because the watchdog cancelled the connection reports a timeout
     /// instead of a generic connection error.
@@ -152,22 +138,7 @@ enum MacDeckSender {
         let connection = NWConnection(to: endpoint, using: parameters)
         defer { connection.cancel() }
 
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            let once = OnceResume()
-            connection.stateUpdateHandler = { state in
-                switch state {
-                case .ready:
-                    once.run { continuation.resume() }
-                case .failed(let error):
-                    once.run { continuation.resume(throwing: error) }
-                case .cancelled:
-                    once.run { continuation.resume(throwing: DeckSendError.connectionFailed) }
-                default:
-                    break
-                }
-            }
-            connection.start(queue: .global(qos: .userInitiated))
-        }
+        try await DeckConnection.connect(connection)
 
         var request = "POST \(BetterShotDeckContract.batchPath) HTTP/1.1\r\n"
         request += "Host: \(host)\r\n"
@@ -181,21 +152,27 @@ enum MacDeckSender {
         var payload = Data(request.utf8)
         payload.append(body)
 
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            connection.send(content: payload, completion: .contentProcessed { error in
-                if let error {
-                    continuation.resume(throwing: error)
-                } else {
-                    continuation.resume()
-                }
-            })
-        }
+        return try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                connection.send(content: payload, completion: .contentProcessed { error in
+                    if let error {
+                        continuation.resume(throwing: error)
+                    } else {
+                        continuation.resume()
+                    }
+                })
+            }
 
-        let responseBody = try await readResponse(on: connection, timeout: readTimeout)
-        guard let acks = ackLines(fromBody: responseBody), !acks.isEmpty else {
-            throw DeckSendError.malformedResponse
+            let responseBody = try await readResponse(on: connection, timeout: readTimeout)
+            try Task.checkCancellation()
+            guard let acks = ackLines(fromBody: responseBody), !acks.isEmpty else {
+                throw DeckSendError.malformedResponse
+            }
+            return acks
+        } onCancel: {
+            connection.cancel()
         }
-        return acks
     }
 
     // MARK: Bounded HTTP/1.1 response reading

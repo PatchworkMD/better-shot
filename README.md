@@ -59,7 +59,8 @@ BetterShot Mobile (iOS 17+, [`docs/bettershot-mobile.md`](docs/bettershot-mobile
 is an iPhone and iPad companion: a live screenshot reel with a tap-to-markup
 preview, finger and Apple Pencil drawing with on-device voice pins and 2x detail insets,
 auto-redaction of API keys, tokens, emails, and phone numbers, and one-tap
-delivery of compact AI bundles — copied, shared, or sent over the local
+delivery of compact AI bundles with Voice Pin and OCR context in Copy and
+Share. Bundles can also be sent over the local
 network to a BetterShot Mac deck through the
 [`_bettershot-deck._tcp`](docs/bettershot-mobile.md) wire contract. It
 shares `Sources/AgentToolkit/` with the Mac app, one checkout, zero

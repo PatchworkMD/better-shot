@@ -4,8 +4,7 @@ enum DeckSendError: Error {
     case connectionFailed
     case rejected
     case malformedResponse
-    /// The receiver stayed silent past the read deadline; the connection
-    /// was cancelled instead of hanging.
+    /// The connection or response exceeded its deadline.
     case timeout
 }
 

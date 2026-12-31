@@ -1,13 +1,18 @@
 import CoreGraphics
 import Foundation
 import ImageIO
+import Network
+import os
 import SwiftUI
 import UniformTypeIdentifiers
 
 @main
 struct BetterShotMobileCoreCheck {
-    static func main() throws {
-        try detailInsetCropper()
+    static func main() async throws {
+        detailInsetCropper()
+        try committedShapeRendering()
+        preparedShareItems()
+        try await deckConnectionReadiness()
         try manifestIntegrity()
         redactorPatterns()
         try redactionFailClosed()
@@ -17,54 +22,179 @@ struct BetterShotMobileCoreCheck {
         try chunkedHTTPBody()
         proofCardMetrics()
         batchCacheKey()
-        print("PASS mobile inset math, manifest integrity, fail-closed redaction, live export preferences, onboarding persistence, phone and iPad drawing defaults, Agent Toolkit invariants, HTTP decoding, Proof Card metrics, and batch cache invalidation")
+        print("PASS inset math, committed shapes, share context, deck connection deadlines and cancellation, manifest integrity, fail-closed redaction, export preferences, onboarding, drawing defaults, Agent Toolkit, HTTP decoding, Proof Cards, and batch cache invalidation")
     }
 
     /// Detail insets: bounds clamping, aspect-keeping 2x zoom crops, and
     /// normalized-to-pixel mapping.
-    static func detailInsetCropper() throws {
+    static func detailInsetCropper() {
         // A centered pin in a 1568x832 landscape capture keeps the source
         // aspect: the long edge halves at 2x zoom.
-        let aspect = 1568.0 / 832.0
-        let rect = DetailInsetCropper.insetRect(for: .init(x: 0.5, y: 0.5),
-                                                aspectRatio: aspect, zoom: 2)
-        precondition(abs(rect.width - 0.5) < 1e-9, "got \(rect.width)")
-        precondition(abs(rect.height - 0.5 / aspect) < 1e-9, "got \(rect.height)")
-        precondition(abs(rect.x - 0.25) < 1e-9 && abs(rect.y + rect.height / 2 - 0.5) < 1e-9,
-                     "not centered: \(rect)")
+        let rect = DetailInsetCropper.insetRect(for: .init(x: 0.5, y: 0.5), zoom: 2)
+        let landscape = DetailInsetCropper.pixelRect(for: rect, pixelsWide: 1568, pixelsHigh: 832)
+        precondition(landscape == CGRect(x: 392, y: 208, width: 784, height: 416))
+        let portrait = DetailInsetCropper.pixelRect(for: rect, pixelsWide: 1000, pixelsHigh: 2000)
+        precondition(portrait == CGRect(x: 250, y: 500, width: 500, height: 1000),
+                     "2x portrait inset must preserve the source aspect ratio: \(portrait)")
 
         // Edge pins slide the crop inside the image instead of clipping it.
-        let corner = DetailInsetCropper.insetRect(for: .init(x: 0.02, y: 0.05),
-                                                  aspectRatio: 2, zoom: 2)
+        let corner = DetailInsetCropper.insetRect(for: .init(x: 0.02, y: 0.05), zoom: 2)
         precondition(corner.x == 0 && corner.y == 0, "got \(corner)")
         precondition(abs(corner.width - 0.5) < 1e-9, "got \(corner.width)")
 
         // Pin anchors themselves clamp to the unit square.
         let wild = DetailInsetCropper.Pin(x: -3, y: 9)
         precondition(wild.x == 0 && wild.y == 1, "got \(wild)")
+        let edge = DetailInsetCropper.insetRect(for: wild)
+        let edgePixels = DetailInsetCropper.pixelRect(for: edge, pixelsWide: 1000, pixelsHigh: 2000)
+        precondition(edgePixels == CGRect(x: 0, y: 1000, width: 500, height: 1000))
 
         // A pin with a radius grows the inset until it covers the callout.
-        let wide = DetailInsetCropper.insetRect(for: .init(x: 0.5, y: 0.5, radius: 0.3),
-                                                aspectRatio: 1, zoom: 4)
+        let wide = DetailInsetCropper.insetRect(for: .init(x: 0.5, y: 0.5, radius: 0.3), zoom: 4)
         precondition(wide.width >= 0.6 - 1e-9 && wide.height >= 0.6 - 1e-9, "got \(wide)")
 
-        // Pixel rects round, clamp, and stay non-empty.
-        let pixel = DetailInsetCropper.pixelRect(for: rect, pixelsWide: 1568, pixelsHigh: 832)
-        precondition(pixel.minX >= 0 && pixel.minY >= 0, "got \(pixel)")
-        precondition(pixel.maxX <= 1568 && pixel.maxY <= 832, "got \(pixel)")
-        precondition(pixel.width >= 1 && pixel.height >= 1, "got \(pixel)")
-        precondition(abs(pixel.width - 784) <= 1, "2x detail halves the long edge: \(pixel)")
-
         // Voice pins carry their inset from creation, matched to the image.
-        let pin = VoicePin(n: 1, x: 0.42, y: 0.13, aspectRatio: aspect)
+        let pin = VoicePin(n: 1, x: 0.42, y: 0.13)
         precondition(pin.insetRect != nil)
         precondition(pin.n == 1 && abs(pin.x - 0.42) < 1e-9 && abs(pin.y - 0.13) < 1e-9)
+    }
 
-        // Shape annotations keep normalized coordinates through coding.
-        let shape = MarkupAnnotations.Shape.arrow(.init(from: .zero, to: CGPoint(x: 1, y: 1)))
-        let encoded = try JSONEncoder().encode(shape)
-        let decoded = try JSONDecoder().decode(MarkupAnnotations.Shape.self, from: encoded)
-        precondition(decoded == shape)
+    static func committedShapeRendering() throws {
+        let shapes: [MarkupAnnotations.Shape] = [
+            .arrow(.init(from: CGPoint(x: 0.10, y: 0.10), to: CGPoint(x: 0.65, y: 0.10))),
+            .circle(.init(center: CGPoint(x: 0.65, y: 0.55), radius: 0.15)),
+            .redaction(.init(rect: CGRect(x: 0.10, y: 0.75, width: 0.30, height: 0.15)))
+        ]
+        let data = try JSONEncoder().encode(shapes)
+        let decoded = try JSONDecoder().decode([MarkupAnnotations.Shape].self, from: data)
+        precondition(decoded == shapes)
+
+        // The canvas and export use this renderer in top-left coordinates.
+        // Check the same committed shapes at two non-square resolutions.
+        for width in [200, 400] {
+            let height = width * 2
+            let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+            guard let context = CGContext(data: nil, width: width, height: height,
+                                          bitsPerComponent: 8, bytesPerRow: width * 4,
+                                          space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: bitmapInfo),
+                  let pixels = context.data?.assumingMemoryBound(to: UInt8.self) else {
+                preconditionFailure("Unable to create shape test bitmap")
+            }
+            context.translateBy(x: 0, y: CGFloat(height))
+            context.scaleBy(x: 1, y: -1)
+            let frame = CGRect(x: 0, y: 0, width: width, height: height)
+            func render(_ annotations: [MarkupAnnotations.Shape]) {
+                context.clear(frame)
+                MarkupAnnotations.render(annotations: annotations, in: context,
+                                         pixelsWide: Double(width), pixelsHigh: Double(height))
+            }
+            func pixel(_ x: Int, _ y: Int) -> [UInt8] {
+                let offset = y * context.bytesPerRow + x * 4
+                return Array(UnsafeBufferPointer(start: pixels + offset, count: 4))
+            }
+            let arrowX = width * 65 / 100
+            let arrowY = height / 10
+            let circleY = height * 55 / 100
+            let radius = width * 15 / 100
+            let boxX = width / 4
+            let boxY = height * 82 / 100
+
+            render(decoded)
+            precondition(pixel(width / 3, arrowY)[3] == 255, "Missing arrow shaft")
+            precondition(pixel(arrowX - 7, arrowY + 7)[3] > 0, "Missing arrowhead")
+            precondition(pixel(arrowX, circleY - radius)[3] == 255, "Wrong short-side circle radius")
+            precondition(pixel(arrowX + radius, circleY)[3] == 255)
+            precondition(pixel(arrowX, circleY)[3] == 0, "The circle should be hollow")
+            precondition(pixel(boxX, boxY) == [0, 0, 0, 255], "Redaction must be opaque black")
+
+            render(Array(decoded.dropLast()))
+            precondition(pixel(boxX, boxY)[3] == 0 && pixel(width / 3, arrowY)[3] == 255)
+            render([])
+            precondition(pixel(width / 3, arrowY)[3] == 0)
+        }
+    }
+
+    static func preparedShareItems() {
+        let first = Data([1])
+        let inset = Data([2])
+        let context = "OCR: Settings\n1. Open this panel"
+        let image = AgentImageEncoder.Result(parts: [.init(bytes: first, type: "public.png"),
+                                                      .init(bytes: inset, type: "public.png")],
+                                             originalBytes: 20, skippedParts: 0)
+        let items = MobileCaptureShare.items(from: [.capture(.init(image: image, text: context))]) { $0 }
+        precondition(items.count == 3 && items[0] as? Data == first && items[1] as? Data == inset)
+        precondition(items[2] as? String == context, "Share lost OCR or the numbered Voice Pin")
+
+        let blank = AgentCaptureBatch.Item.capture(.init(image: image, text: " \n"))
+        precondition(MobileCaptureShare.items(from: [blank]) { $0 }.count == 2)
+        let text = MobileSmartRedactor.redactedText("1. Open this panel\n2. Contact test@example.invalid")
+        let batch = MobileCaptureShare.items(from: [blank, .capture(.init(image: image, text: text))]) { $0 }
+        precondition(batch.count == 5 && batch.last as? String == "## Capture 2\n\n1. Open this panel\n[Redacted]")
+    }
+
+    static func deckConnectionReadiness() async throws {
+        try await DeckConnection.waitUntilReady(timeout: 1, cancel: {
+            preconditionFailure("A ready connection must stay open")
+        }) { _, update in
+            update(.preparing)
+            update(.ready)
+            update(.cancelled)
+        }
+
+        for state in [NWConnection.State.waiting(.posix(.ENETUNREACH)), .failed(.posix(.ECONNREFUSED))] {
+            let cancellations = OSAllocatedUnfairLock(initialState: 0)
+            do {
+                try await DeckConnection.waitUntilReady(timeout: 1, cancel: {
+                    cancellations.withLock { $0 += 1 }
+                }) { _, update in
+                    update(state)
+                    update(.ready)
+                }
+                preconditionFailure("An unreachable deck must fail before becoming ready")
+            } catch is NWError {
+                precondition(cancellations.withLock { $0 } == 1)
+            }
+        }
+
+        let timeouts = OSAllocatedUnfairLock(initialState: 0)
+        do {
+            try await DeckConnection.waitUntilReady(timeout: 0.01, cancel: {
+                timeouts.withLock { $0 += 1 }
+            }) { _, _ in }
+            preconditionFailure("A silent connection must time out")
+        } catch DeckSendError.timeout {
+            precondition(timeouts.withLock { $0 } == 1)
+        }
+
+        let started = AsyncStream<Void>.makeStream()
+        let cancellations = OSAllocatedUnfairLock(initialState: 0)
+        let attempt = Task {
+            try await DeckConnection.waitUntilReady(timeout: 1, cancel: {
+                cancellations.withLock { $0 += 1 }
+            }) { _, _ in
+                started.continuation.finish()
+            }
+        }
+        var events = started.stream.makeAsyncIterator()
+        _ = await events.next()
+        attempt.cancel()
+        do {
+            try await attempt.value
+            preconditionFailure("Cancelling the task must release the waiter")
+        } catch is CancellationError {
+            precondition(cancellations.withLock { $0 } == 1)
+        }
+
+        let alreadyCancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            try await DeckConnection.waitUntilReady(timeout: 1, cancel: {}) { _, _ in
+                preconditionFailure("An already cancelled task must not start a connection")
+            }
+        }
+        do {
+            try await alreadyCancelled.value
+            preconditionFailure("An already cancelled task must throw")
+        } catch is CancellationError {}
     }
 
     /// The manifest wire format: exact keys, ISO 8601 round trips, and

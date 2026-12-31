@@ -4,7 +4,7 @@ BetterShot Mobile is the iOS companion to the BetterShot Mac app: an
 instant reel of your latest screenshots, Apple Pencil markup with spatial
 voice pins, and one-tap delivery of compact AI-ready bundles.
 
-Version 0.1.2 (3). iOS 17 or later.
+Version 0.1.2 (4). iOS 17 or later.
 
 ## The reel
 
@@ -27,15 +27,15 @@ Tap the hero preview or **Markup** to edit the first selected screenshot.
 - **PencilKit ink** with red, amber, and blue pens. Finger drawing is on
   by default on iPhone. iPad defaults to Pencil Only. Switch input from
   the tool dock, undo individual edits, or tap **Clear** to clear the canvas.
-- **Smart shapes**: arrows, circles, and redaction boxes, captured as
-  vectors and rendered at full resolution on export.
+- **Smart shapes**: arrows, circles, and solid redaction boxes appear on
+  the canvas after you draw them and render at full resolution on export.
 - **Voice pins**: press the microphone and talk while you circle. Speech
   is transcribed on device by `SFSpeechRecognizer` with on-device
   recognition required, and every Objective-C audio and speech callback
   runs in a `nonisolated` wrapper so none inherits MainActor isolation.
   The numbered pin lands on the centroid of your newest stroke. Each pin
-  gets a 2x cropped detail inset so small interface text stays legible
-  after the long-edge cap.
+  gets a 2x detail inset with the same aspect ratio as the capture, so
+  small interface text stays legible after the long-edge cap.
 - **Auto-redaction**: before any compression, Vision OCR scans the capture
   for API keys, tokens, emails, and phone numbers, and covers the whole
   matched line with a padded solid box. Solid coverage, not blur: blur can
@@ -56,7 +56,9 @@ never crowd, with touch targets of at least 44 pt.
   their parent image, and a structured Markdown summary with numbered
   voice pin transcripts and OCR text. Paste it straight into any AI chat
   or editor.
-- **Share** opens the iOS share sheet with the exact prepared parts.
+- **Share** opens the iOS share sheet with the prepared image parts,
+  numbered Voice Pin transcripts, and OCR text when available. Auto-redaction
+  covers matched lines in the images and in the delivered text.
 - **More Actions → Share Proof Card** shares one PNG per capture with a redacted
   preview, a pinned detail or 2× center crop, and a Savings Receipt. Auto-redaction
   is required for every card. Vision tokens are estimated from preview pixels.
@@ -66,8 +68,7 @@ never crowd, with touch targets of at least 44 pt.
   verified before the first byte leaves the phone — or sends to a
   generic relay endpoint you configure in Settings. A paired bearer token
   authenticates both routes from the device Keychain, decks can prefer
-  TLS, and every response read is bounded by an explicit timeout so a
-  silent receiver can never hang a send.
+  TLS, and the nearby connection and response both have deadlines.
 
 In Shortcuts, add **Open BetterShot** to open the reel or **Markup Latest
 Screenshot** to go straight to the newest available screenshot. Assign the

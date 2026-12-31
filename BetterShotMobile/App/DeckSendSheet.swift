@@ -8,7 +8,7 @@ struct DeckSendSheet: View {
     @Environment(\.dismiss) private var dismiss
     @StateObject private var discovery = DeckDiscovery()
     @AppStorage(MobileAgentPreferences.relayURLKey) private var relayURL = ""
-    @State private var sending = false
+    @State private var sendTask: Task<Void, Never>?
     @State private var outcome: String?
 
     private var relayEndpoint: URL? {
@@ -56,34 +56,36 @@ struct DeckSendSheet: View {
             }
         }
         .task { discovery.start() }
-        .onDisappear { discovery.stop() }
+        .onDisappear {
+            sendTask?.cancel()
+            discovery.stop()
+        }
     }
 
     private func sendRow(label: String, icon: String, action: @escaping () async throws -> [String]) -> some View {
         Button {
-            Task { await send(action) }
+            sendTask = Task { await send(action) }
         } label: {
             HStack {
                 Label(label, systemImage: icon)
-                if sending {
+                if sendTask != nil {
                     Spacer()
                     ProgressView()
                 }
             }
         }
-        .disabled(sending)
+        .disabled(sendTask != nil)
     }
 
     private func send(_ action: () async throws -> [String]) async {
-        sending = true
-        defer { sending = false }
+        defer { sendTask = nil }
         do {
             let acks = try await action()
             let perCapture = acks.count == batch.manifest.captures.count
                 ? "\(acks.count) captures acked"
                 : "sent"
             outcome = "Batch \(perCapture)"
-        } catch is CancellationError {
+        } catch where Task.isCancelled || error is CancellationError {
             outcome = "Send cancelled"
         } catch DeckSendError.timeout {
             outcome = "The deck did not answer in time; check the receiver"

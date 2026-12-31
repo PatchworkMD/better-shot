@@ -9,4 +9,6 @@ BetterShotMobile/App/MobileBatchManifest.swift
 BetterShotMobile/App/MobileKeychain.swift
 BetterShotMobile/App/MobileSmartRedactor.swift
 BetterShotMobile/App/DeckHTTPBody.swift
+BetterShotMobile/App/DeckConnection.swift
+BetterShotMobile/App/MobileCaptureShare.swift
 BetterShotMobile/App/ProofCardMetrics.swift
