@@ -43,6 +43,7 @@ scripts/
 !/scripts/generate-cap-3d-reference.py
 !/scripts/check-sf-symbols.py
 !/scripts/check-bettershot-mobile.py
+!/scripts/check-public-hygiene.py
 !/scripts/generate-appicon.py
 
 # Local coding-agent worktrees (shared CLAUDE.md is tracked)
