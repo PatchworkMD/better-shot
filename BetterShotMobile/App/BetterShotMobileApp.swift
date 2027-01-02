@@ -42,6 +42,7 @@ struct RootView: View {
                             } label: {
                                 Label("Settings", systemImage: "gearshape")
                                     .frame(minWidth: 44, minHeight: 44)
+                                    .contentShape(Rectangle())
                             }
                         }
                     }

@@ -54,6 +54,12 @@ struct MobileSettingsView: View {
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                    if !relayURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                       MobileAgentPreferences.validatedRelayURL(relayURL) == nil {
+                        Text("Enter a full http:// or https:// URL with a host.")
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
                     SecureField("Bearer token", text: $relayToken)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -79,9 +85,13 @@ struct MobileSettingsView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") {
+                    Button {
                         MobileAgentPreferences.storeTarget(target)
                         dismiss()
+                    } label: {
+                        Text("Done")
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                 }
             }

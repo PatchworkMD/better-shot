@@ -64,12 +64,6 @@ struct ScreenshotReelView: View {
                     DeckSendSheet(batch: batch)
                 }
             }
-            .overlay(alignment: .bottom) {
-                if let notice {
-                    noticeView(notice)
-                        .allowsHitTesting(false)
-                }
-            }
     }
 
     @ViewBuilder
@@ -143,6 +137,12 @@ struct ScreenshotReelView: View {
                 .padding(.vertical, 10)
                 .frame(maxWidth: .infinity)
             }
+            .overlay(alignment: .bottom) {
+                if let notice {
+                    noticeView(notice)
+                        .allowsHitTesting(false)
+                }
+            }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 deliveryBar
                     .padding(.vertical, 6)
@@ -171,15 +171,16 @@ struct ScreenshotReelView: View {
                         .padding(10)
                         .background(.regularMaterial, in: Circle())
                         .padding(10)
+                        .accessibilityHidden(true)
                 }
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Open screenshot in Markup Studio")
             ViewThatFits(in: .horizontal) {
-                HStack { heroStatus; Spacer(); savingsStatus }
+                HStack(spacing: 8) { heroStatus; Spacer(minLength: 8); savingsBadgeSlot }
                 VStack(alignment: .leading, spacing: 6) {
                     heroStatus
-                    savingsStatus
+                    savingsBadgeSlot
                 }
             }
             .font(.footnote.weight(.semibold))
@@ -197,15 +198,24 @@ struct ScreenshotReelView: View {
     private var shieldBadge: some View {
         Label(autoRedact ? "Auto-Redact On" : "Auto-Redact Off",
               systemImage: autoRedact ? "checkmark.shield.fill" : "shield.slash")
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
             .foregroundStyle(autoRedact ? Color.green : Color.secondary)
     }
 
     private var selectionBadge: some View {
         Text("\(store.orderedSelection.count) selected")
             .monospacedDigit()
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
             .background(.quaternary, in: Capsule())
+    }
+
+    private var savingsBadgeSlot: some View {
+        savingsStatus
+            .frame(minHeight: 26, alignment: .leading)
     }
 
     @ViewBuilder
@@ -217,8 +227,10 @@ struct ScreenshotReelView: View {
             if let summary = savings.summary {
                 Text("\(DeckAgentSavings.compactSizeText(savings.originalBytes)) → \(summary)")
                     .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
                     .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
+                    .padding(.vertical, 5)
                     .background(.quaternary, in: Capsule())
                     .accessibilityLabel(savings.accessibilitySummary ?? summary)
             }
@@ -275,34 +287,61 @@ struct ScreenshotReelView: View {
     }
 
     private var limitedBanner: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Label("Only screenshots allowed in Photos settings appear.", systemImage: "photo.badge.checkmark")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-            Button {
-                openSettings()
-            } label: {
-                Text("Open Settings").frame(minHeight: 44)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                Label("Only screenshots allowed in Photos settings appear.", systemImage: "photo.badge.checkmark")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                Spacer(minLength: 8)
+                Button {
+                    openSettings()
+                } label: {
+                    Text("Open Settings")
+                        .lineLimit(1)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .font(.footnote.weight(.semibold))
             }
-            .font(.footnote.weight(.semibold))
+            VStack(alignment: .leading, spacing: 2) {
+                Label("Only screenshots allowed in Photos settings appear.", systemImage: "photo.badge.checkmark")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                Button {
+                    openSettings()
+                } label: {
+                    Text("Open Settings")
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .font(.footnote.weight(.semibold))
+            }
         }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 12))
         .padding(.horizontal)
     }
 
     private var deliveryBar: some View {
         ViewThatFits(in: .horizontal) {
-            deliveryRow(showCopyTitle: true, showOtherTitles: true)
-            deliveryRow(showCopyTitle: true, showOtherTitles: false)
-            deliveryRow(showCopyTitle: false, showOtherTitles: false)
+            deliveryRow(copyTitle: "Copy AI Bundle", showOtherTitles: true)
+            deliveryRow(copyTitle: "Copy AI Bundle", showOtherTitles: false)
+            deliveryRow(copyTitle: "Copy", showOtherTitles: false)
+            deliveryRow(copyTitle: nil, showOtherTitles: false)
         }
-        .padding(.horizontal, 8)
+        .padding(.horizontal, 12)
     }
 
-    private func deliveryRow(showCopyTitle: Bool, showOtherTitles: Bool) -> some View {
-        HStack(spacing: 4) {
-            copyButton
-                .labelStyle(ReelActionLabelStyle(iconOnly: !showCopyTitle))
+    private func deliveryRow(copyTitle: String?, showOtherTitles: Bool) -> some View {
+        let copyDisabled = store.orderedSelection.isEmpty || preparing
+        return HStack(spacing: 12) {
+            copyButton(title: copyTitle)
+                .labelStyle(ReelActionLabelStyle(iconOnly: copyTitle == nil,
+                                                 isPrimary: true,
+                                                 isEnabled: !copyDisabled))
             markupButton
                 .labelStyle(ReelActionLabelStyle(iconOnly: !showOtherTitles))
             shareButton
@@ -312,10 +351,18 @@ struct ScreenshotReelView: View {
             Menu {
                 proofCardButton
             } label: {
-                Image(systemName: "ellipsis.circle")
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(Rectangle())
-                    .accessibilityLabel("More Actions")
+                Group {
+                    if preparing {
+                        ProgressView()
+                            .controlSize(.small)
+                            .accessibilityLabel("Preparing export")
+                    } else {
+                        Image(systemName: "ellipsis.circle")
+                            .accessibilityLabel("More Actions")
+                    }
+                }
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
         }
@@ -331,11 +378,11 @@ struct ScreenshotReelView: View {
         .disabled(store.orderedSelection.isEmpty || preparing)
     }
 
-    private var copyButton: some View {
+    private func copyButton(title: String?) -> some View {
         Button {
             Task { await copyBundle() }
         } label: {
-            Label("Copy AI Bundle", systemImage: "doc.on.doc")
+            Label(title ?? "Copy AI Bundle", systemImage: "doc.on.doc")
         }
         .accessibilityLabel("Copy AI Bundle")
         .disabled(store.orderedSelection.isEmpty || preparing)
@@ -404,13 +451,15 @@ struct ScreenshotReelView: View {
     private func noticeView(_ text: String) -> some View {
         Text(text)
             .font(.footnote.weight(.medium))
+            .multilineTextAlignment(.center)
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
             .liquidGlass()
             .clipShape(Capsule())
+            .padding(.horizontal, 12)
             .padding(.bottom, 12)
-            .task {
-                try? await Task.sleep(for: .seconds(2))
+            .task(id: text) {
+                try? await Task.sleep(for: .seconds(2.5))
                 if !Task.isCancelled { notice = nil }
             }
     }
@@ -585,14 +634,23 @@ struct ScreenshotReelView: View {
 
 private struct ReelActionLabelStyle: LabelStyle {
     var iconOnly: Bool
+    var isPrimary = false
+    var isEnabled = true
 
     func makeBody(configuration: Configuration) -> some View {
-        HStack(spacing: 5) {
+        HStack(spacing: 6) {
             configuration.icon
-            if !iconOnly { configuration.title }
+            if !iconOnly {
+                configuration.title
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+            }
         }
+        .padding(.horizontal, iconOnly ? 0 : 12)
         .frame(minWidth: 44, minHeight: 44)
-        .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
+        .foregroundStyle(isPrimary && isEnabled ? Color.white : Color.primary)
+        .background(isPrimary && isEnabled ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.quaternary),
+                    in: RoundedRectangle(cornerRadius: 10))
         .contentShape(Rectangle())
     }
 }
@@ -644,9 +702,14 @@ private struct ScreenshotCard: View {
                     if let badge {
                         Text("\(badge)")
                             .font(.caption2.bold())
-                            .padding(4)
+                            .monospacedDigit()
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 4)
                             .frame(minWidth: 20, minHeight: 20)
-                            .background(.regularMaterial, in: Circle())
+                            .background(Color.accentColor, in: Circle())
+                            .overlay {
+                                Circle().strokeBorder(.white.opacity(0.9), lineWidth: 1)
+                            }
                             .padding(4)
                     }
                 }

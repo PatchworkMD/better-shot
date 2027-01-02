@@ -71,14 +71,18 @@ struct MarkupStudioView: View {
                 } label: {
                     Label("Clear", systemImage: "trash")
                         .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
+                .accessibilityLabel("Clear markup")
                 .disabled(!hasMarkup)
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
                     dismiss()
                 } label: {
-                    Text("Done").frame(minWidth: 44, minHeight: 44)
+                    Text("Done")
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
             }
         }
@@ -96,11 +100,6 @@ struct MarkupStudioView: View {
         .sheet(item: $deckBatch) { batch in
             DeckSendSheet(batch: batch)
         }
-        .overlay(alignment: .bottom) {
-            if let notice {
-                noticeView(notice)
-            }
-        }
     }
 
     // MARK: Canvas
@@ -111,14 +110,21 @@ struct MarkupStudioView: View {
                 if let subjectImage {
                     canvasStack(image: subjectImage, container: proxy.size)
                 } else if imageLoadFailed {
-                    VStack(spacing: 0) {
-                        Text("Screenshot unavailable on this device.")
+                    VStack(spacing: 12) {
+                        Label("Screenshot unavailable on this device.",
+                              systemImage: "photo.trianglebadge.exclamationmark")
+                            .font(.subheadline)
+                            .multilineTextAlignment(.center)
                         Button {
                             Task { await loadSubject() }
                         } label: {
-                            Text("Retry").frame(minWidth: 44, minHeight: 44)
+                            Text("Retry")
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
                         }
+                        .buttonStyle(.bordered)
                     }
+                    .padding(20)
                     .foregroundStyle(.white)
                 } else {
                     ProgressView()
@@ -128,54 +134,65 @@ struct MarkupStudioView: View {
             .frame(width: proxy.size.width, height: proxy.size.height)
         }
         .background(.black.opacity(0.9))
+        .overlay(alignment: .bottom) {
+            if let notice {
+                noticeView(notice)
+                    .allowsHitTesting(false)
+            }
+        }
     }
 
     /// The canvas and every annotation live in the image's own coordinate
     /// space, scaled as one group to fit the available area. One space
     /// means ink, shapes, pins, and the exported bitmap all agree, and
-    /// touch handling still lands exactly where it looks.
+    /// touch handling still lands exactly where it looks. Voice Pin badges
+    /// sit above the scale transform so their numbers stay crisp and
+    /// readable on every screen size.
     private func canvasStack(image: UIImage, container: CGSize) -> some View {
         let scale = min(container.width / max(image.size.width, 1),
                         container.height / max(image.size.height, 1))
         let scaledSize = CGSize(width: image.size.width * scale, height: image.size.height * scale)
         return ZStack {
-            Image(uiImage: image)
-                .resizable()
-                .frame(width: image.size.width, height: image.size.height)
-            PencilCanvasRepresentable(
-                drawing: $drawing,
-                tool: tool,
-                penColor: penColor,
-                pencilOnly: pencilOnly,
-                onUndoCheckpoint: { record(.ink($0, centroid: lastStrokeCentroid)) },
-                onStrokeChanged: { lastStrokeCentroid = $0 })
-                .frame(width: image.size.width, height: image.size.height)
-            ShapeCaptureLayer(tool: tool, imageSize: image.size, annotations: annotations) { shape in
-                record(.shape(centroid: lastStrokeCentroid))
-                annotations.append(shape)
-                let anchor: CGPoint
-                switch shape {
-                case .arrow(let arrow): anchor = arrow.to
-                case .circle(let circle): anchor = circle.center
-                case .redaction(let box): anchor = CGPoint(x: box.rect.midX, y: box.rect.midY)
+            ZStack {
+                Image(uiImage: image)
+                    .resizable()
+                    .frame(width: image.size.width, height: image.size.height)
+                PencilCanvasRepresentable(
+                    drawing: $drawing,
+                    tool: tool,
+                    penColor: penColor,
+                    pencilOnly: pencilOnly,
+                    onUndoCheckpoint: { record(.ink($0, centroid: lastStrokeCentroid)) },
+                    onStrokeChanged: { lastStrokeCentroid = $0 })
+                    .frame(width: image.size.width, height: image.size.height)
+                ShapeCaptureLayer(tool: tool, imageSize: image.size, imageScale: image.scale, annotations: annotations) { shape in
+                    record(.shape(centroid: lastStrokeCentroid))
+                    annotations.append(shape)
+                    let anchor: CGPoint
+                    switch shape {
+                    case .arrow(let arrow): anchor = arrow.to
+                    case .circle(let circle): anchor = circle.center
+                    case .redaction(let box): anchor = CGPoint(x: box.rect.midX, y: box.rect.midY)
+                    }
+                    lastStrokeCentroid = CGPoint(x: anchor.x * image.size.width, y: anchor.y * image.size.height)
                 }
-                lastStrokeCentroid = CGPoint(x: anchor.x * image.size.width, y: anchor.y * image.size.height)
+                .frame(width: image.size.width, height: image.size.height)
             }
-            .frame(width: image.size.width, height: image.size.height)
-            pinOverlay(image: image)
+            .scaleEffect(scale)
+            .frame(width: scaledSize.width, height: scaledSize.height)
+            pinOverlay(size: scaledSize)
         }
-        .scaleEffect(scale)
         .frame(width: scaledSize.width, height: scaledSize.height)
     }
 
-    private func pinOverlay(image: UIImage) -> some View {
+    private func pinOverlay(size: CGSize) -> some View {
         ZStack {
             ForEach(pins) { pin in
                 VoicePinBadge(number: pin.n)
-                    .position(x: pin.x * image.size.width, y: pin.y * image.size.height)
+                    .position(x: pin.x * size.width, y: pin.y * size.height)
             }
         }
-        .frame(width: image.size.width, height: image.size.height)
+        .frame(width: size.width, height: size.height)
         .allowsHitTesting(false)
     }
 
@@ -183,25 +200,36 @@ struct MarkupStudioView: View {
 
     private var toolBar: some View {
         ViewThatFits(in: .horizontal) {
-            HStack(spacing: 10) {
-                tools
-                toolOptions
+            HStack(spacing: 12) {
+                tools(spacing: 12)
+                Divider().frame(height: 24)
+                toolOptions(spacing: 12)
             }
-            VStack(spacing: 0) {
-                tools
-                toolOptions
+            VStack(spacing: 6) {
+                tools(spacing: 12)
+                toolOptions(spacing: 12)
+            }
+            VStack(spacing: 4) {
+                tools(spacing: 6)
+                toolOptions(spacing: 6)
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                VStack(spacing: 4) {
+                    tools(spacing: 6)
+                    toolOptions(spacing: 6)
+                }
             }
         }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 3)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
         .liquidGlass()
         .clipShape(RoundedRectangle(cornerRadius: 20))
-        .padding(.horizontal, 6)
+        .padding(.horizontal, 8)
         .padding(.vertical, 4)
     }
 
-    private var tools: some View {
-        HStack(spacing: 2) {
+    private func tools(spacing: CGFloat) -> some View {
+        HStack(spacing: spacing) {
             toolButton(.pen, label: "Pen", icon: "pencil.tip")
             toolButton(.eraser, label: "Eraser", icon: "eraser")
             toolButton(.arrow, label: "Arrow", icon: "arrow.up.right")
@@ -211,8 +239,8 @@ struct MarkupStudioView: View {
         }
     }
 
-    private var toolOptions: some View {
-        HStack(spacing: 2) {
+    private func toolOptions(spacing: CGFloat) -> some View {
+        HStack(spacing: spacing) {
             Button {
                 undo()
             } label: {
@@ -236,12 +264,15 @@ struct MarkupStudioView: View {
                         Image(systemName: pencilOnly ? "pencil.tip" : "hand.draw")
                     } else {
                         Text(pencilOnly ? "Pencil" : "Finger")
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                     }
                 }
                 .font(.footnote.weight(.semibold))
-                .padding(.horizontal, 6)
-                .frame(minWidth: 52, minHeight: 44)
+                .padding(.horizontal, 10)
+                .frame(minWidth: 56, minHeight: 44)
                 .background(.quaternary, in: Capsule())
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Drawing input")
@@ -286,7 +317,7 @@ struct MarkupStudioView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(color.rawValue) pen")
+        .accessibilityLabel("\(color.rawValue.capitalized) pen")
         .accessibilityAddTraits(penColor == color ? .isSelected : [])
     }
 
@@ -328,6 +359,7 @@ struct MarkupStudioView: View {
                 .textFieldStyle(.roundedBorder)
                 .frame(width: 220)
                 .frame(minHeight: 44)
+                .accessibilityLabel("Pin \(pin.n) transcript")
         }
         .padding(8)
         .liquidGlass()
@@ -372,7 +404,13 @@ struct MarkupStudioView: View {
             } label: {
                 Image(systemName: "ellipsis.circle")
                     .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
                     .accessibilityLabel("More Actions")
+            }
+            if preparing {
+                ProgressView()
+                    .controlSize(.small)
+                    .accessibilityLabel("Preparing export")
             }
         }
         .buttonStyle(.bordered)
@@ -422,14 +460,16 @@ struct MarkupStudioView: View {
     private func noticeView(_ text: String) -> some View {
         Text(text)
             .font(.footnote.weight(.medium))
+            .multilineTextAlignment(.center)
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
             .liquidGlass()
             .clipShape(Capsule())
+            .padding(.horizontal, 12)
             .padding(.bottom, 12)
-            .task {
-                try? await Task.sleep(for: .seconds(2))
-                notice = nil
+            .task(id: text) {
+                try? await Task.sleep(for: .seconds(2.5))
+                if !Task.isCancelled { notice = nil }
             }
     }
 
@@ -447,10 +487,10 @@ struct MarkupStudioView: View {
             drawing = previous
             lastStrokeCentroid = centroid
         case .shape(let centroid):
-            annotations.removeLast()
+            if !annotations.isEmpty { annotations.removeLast() }
             lastStrokeCentroid = centroid
         case .voicePin(let centroid):
-            pins.removeLast()
+            if !pins.isEmpty { pins.removeLast() }
             lastStrokeCentroid = centroid
         case .clear(let previous):
             drawing = previous.drawing
@@ -511,19 +551,28 @@ struct MarkupStudioView: View {
         lastStrokeCentroid = nil
     }
 
-    /// Full-resolution compose in the same layer order as the canvas.
+    /// Full-resolution compose in the same layer order as the canvas,
+    /// preserving the screenshot's native pixel dimensions even when its
+    /// display scale is greater than 1.
     private func compose(image: UIImage) -> UIImage {
+        let pixelSize = CGSize(
+            width: max(1, (image.size.width * image.scale).rounded()),
+            height: max(1, (image.size.height * image.scale).rounded())
+        )
+        let pixelRect = CGRect(origin: .zero, size: pixelSize)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
-        let renderer = UIGraphicsImageRenderer(size: image.size, format: format)
+        let renderer = UIGraphicsImageRenderer(size: pixelSize, format: format)
         return renderer.image { context in
-            image.draw(at: .zero)
-            let ink = drawing.image(from: CGRect(origin: .zero, size: image.size), scale: 1)
-            ink.draw(at: .zero)
+            image.draw(in: pixelRect)
+            let ink = drawing.image(from: CGRect(origin: .zero, size: image.size),
+                                    scale: pixelSize.width / max(image.size.width, 1))
+            ink.draw(in: pixelRect)
             MarkupAnnotations.render(annotations: annotations,
                                       in: context.cgContext,
-                                      pixelsWide: Double(image.size.width),
-                                      pixelsHigh: Double(image.size.height))
+                                      pixelsWide: Double(pixelSize.width),
+                                      pixelsHigh: Double(pixelSize.height),
+                                      scale: Double(format.scale))
         }
     }
 

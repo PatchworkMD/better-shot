@@ -28,7 +28,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.bettershot.mobile
         PRODUCT_NAME: BetterShot Mobile
         MARKETING_VERSION: "0.1.2"
-        CURRENT_PROJECT_VERSION: "4"
+        CURRENT_PROJECT_VERSION: "5"
         TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGN_STYLE: Automatic
         SUPPORTS_MACCATALYST: false
@@ -39,7 +39,7 @@ targets:
       properties:
         CFBundleDisplayName: BetterShot Mobile
         CFBundleShortVersionString: "0.1.2"
-        CFBundleVersion: "4"
+        CFBundleVersion: "5"
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait

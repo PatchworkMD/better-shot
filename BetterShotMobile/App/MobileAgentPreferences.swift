@@ -52,6 +52,19 @@ enum MobileAgentPreferences {
         !isPhone
     }
 
+    /// Validates a user-configured relay URL: must use http/https and include a host.
+    static func validatedRelayURL(_ raw: String) -> URL? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "https" || scheme == "http",
+              let host = url.host, !host.isEmpty else {
+            return nil
+        }
+        return url
+    }
+
     /// Prefer TLS for Bonjour deck connections; off by default because
     /// plain deck receivers announce themselves over TCP.
     static var deckTLSEnabled: Bool {
