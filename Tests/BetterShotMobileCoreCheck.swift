@@ -11,6 +11,7 @@ struct BetterShotMobileCoreCheck {
     static func main() async throws {
         detailInsetCropper()
         try committedShapeRendering()
+        wysiwygCoordinateSpaceParity()
         preparedShareItems()
         try await deckConnectionReadiness()
         try manifestIntegrity()
@@ -22,7 +23,8 @@ struct BetterShotMobileCoreCheck {
         try chunkedHTTPBody()
         proofCardMetrics()
         batchCacheKey()
-        print("PASS inset math, committed shapes, share context, deck connection deadlines and cancellation, manifest integrity, fail-closed redaction, export preferences, onboarding, drawing defaults, Agent Toolkit, HTTP decoding, Proof Cards, and batch cache invalidation")
+        relayURLValidation()
+        print("PASS inset math, committed shapes, WYSIWYG shape parity, share context, deck connection deadlines and cancellation, manifest integrity, fail-closed redaction, export preferences, onboarding, drawing defaults, Agent Toolkit, HTTP decoding, Proof Cards, batch cache invalidation, and relay URL validation")
     }
 
     /// Detail insets: bounds clamping, aspect-keeping 2x zoom crops, and
@@ -65,6 +67,13 @@ struct BetterShotMobileCoreCheck {
             .circle(.init(center: CGPoint(x: 0.65, y: 0.55), radius: 0.15)),
             .redaction(.init(rect: CGRect(x: 0.10, y: 0.75, width: 0.30, height: 0.15)))
         ]
+        // Drag clamping used by both live preview and committed annotations.
+        precondition(MarkupAnnotations.clampedPoint(CGPoint(x: -0.25, y: 1.4)) == CGPoint(x: 0, y: 1))
+        let clampedRect = MarkupAnnotations.clampedUnitRect(from: CGPoint(x: 1.3, y: 0.8),
+                                                            to: CGPoint(x: 0.4, y: -0.1))
+        precondition(abs(clampedRect.minX - 0.4) < 1e-9 && abs(clampedRect.minY) < 1e-9
+                     && abs(clampedRect.width - 0.6) < 1e-9 && abs(clampedRect.height - 0.8) < 1e-9,
+                     "clamped unit rect mismatch: \(clampedRect)")
         let data = try JSONEncoder().encode(shapes)
         let decoded = try JSONDecoder().decode([MarkupAnnotations.Shape].self, from: data)
         precondition(decoded == shapes)
@@ -112,6 +121,94 @@ struct BetterShotMobileCoreCheck {
             render([])
             precondition(pixel(width / 3, arrowY)[3] == 0)
         }
+    }
+
+    /// 1:1 WYSIWYG parity between point-space preview (390x844 @ 3x) and
+    /// native pixel export (1170x2532 @ 1x) for arrows, circles, and redactions.
+    static func wysiwygCoordinateSpaceParity() {
+        let arrow = MarkupAnnotations.Shape.arrow(.init(from: CGPoint(x: 0.10, y: 0.10),
+                                                        to: CGPoint(x: 0.65, y: 0.10)))
+        let circle = MarkupAnnotations.Shape.circle(.init(center: CGPoint(x: 0.65, y: 0.55),
+                                                          radius: 0.15))
+        let redaction = MarkupAnnotations.Shape.redaction(.init(rect: CGRect(x: 0.10, y: 0.75,
+                                                                           width: 0.30, height: 0.15)))
+
+        func renderBitmap(backingWidth: Int, backingHeight: Int, ctmScale: Double,
+                          logicalWidth: Double, logicalHeight: Double, renderScale: Double,
+                          shapes: [MarkupAnnotations.Shape]) -> [UInt8] {
+            let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+            guard let context = CGContext(data: nil, width: backingWidth, height: backingHeight,
+                                          bitsPerComponent: 8, bytesPerRow: backingWidth * 4,
+                                          space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: bitmapInfo),
+                  let data = context.data?.assumingMemoryBound(to: UInt8.self) else {
+                preconditionFailure("Unable to create WYSIWYG parity bitmap")
+            }
+            context.clear(CGRect(x: 0, y: 0, width: backingWidth, height: backingHeight))
+            context.translateBy(x: 0, y: CGFloat(backingHeight))
+            context.scaleBy(x: ctmScale, y: -ctmScale)
+            MarkupAnnotations.render(annotations: shapes, in: context,
+                                     pixelsWide: logicalWidth, pixelsHigh: logicalHeight,
+                                     scale: renderScale)
+            return Array(UnsafeBufferPointer(start: data, count: backingHeight * context.bytesPerRow))
+        }
+
+        func alpha(in buffer: [UInt8], width: Int, x: Int, y: Int) -> UInt8 {
+            buffer[(y * width + x) * 4 + 3]
+        }
+
+        // Compare each shape family and the combined stack between 390x844 @ 3x
+        // point preview (CTM 3x, scale 3) and 1170x2532 @ 1x pixel export (CTM 1x, scale 1),
+        // and verify unscaled 390x844 (scale 1) diverges with a 12px stroke vs 4.68px.
+        for shapes in [[arrow], [circle], [redaction], [arrow, circle, redaction]] {
+            let exportPixels = renderBitmap(backingWidth: 1170, backingHeight: 2532, ctmScale: 1,
+                                            logicalWidth: 1170, logicalHeight: 2532, renderScale: 1,
+                                            shapes: shapes)
+            let preview3xPixels = renderBitmap(backingWidth: 1170, backingHeight: 2532, ctmScale: 3,
+                                               logicalWidth: 390, logicalHeight: 844, renderScale: 3,
+                                               shapes: shapes)
+            precondition(preview3xPixels == exportPixels,
+                         "390x844 @ 3x preview and 1170x2532 @ 1x export must be pixel-identical")
+
+            if shapes.contains(arrow) {
+                let preview1xPixels = renderBitmap(backingWidth: 1170, backingHeight: 2532, ctmScale: 3,
+                                                   logicalWidth: 390, logicalHeight: 844, renderScale: 1,
+                                                   shapes: shapes)
+                precondition(preview1xPixels != exportPixels,
+                             "Unscaled 390x844 @ 1x preview must diverge from 1170x2532 export")
+                let shaftX = 350
+                let shaftY = Int((0.10 * 2532.0).rounded())
+                precondition(alpha(in: exportPixels, width: 1170, x: shaftX, y: shaftY) == 255)
+                precondition(alpha(in: exportPixels, width: 1170, x: shaftX, y: shaftY + 4) == 0,
+                             "4.68px export stroke must not spill 4px from shaft center")
+                precondition(alpha(in: preview3xPixels, width: 1170, x: shaftX, y: shaftY + 4) == 0,
+                             "390x844 @ 3x preview stroke must match 4.68px export")
+                precondition(alpha(in: preview1xPixels, width: 1170, x: shaftX, y: shaftY + 4) == 255,
+                             "Unscaled 390x844 @ 1x preview inflates stroke to 12px on 3x canvas")
+            }
+
+            if shapes.contains(circle) {
+                let preview1xPixels = renderBitmap(backingWidth: 1170, backingHeight: 2532, ctmScale: 3,
+                                                   logicalWidth: 390, logicalHeight: 844, renderScale: 1,
+                                                   shapes: shapes)
+                let ringTopX = Int((0.65 * 1170.0).rounded())
+                let ringTopY = Int((0.55 * 2532.0 - 0.15 * 1170.0).rounded())
+                precondition(alpha(in: exportPixels, width: 1170, x: ringTopX, y: ringTopY) == 255)
+                precondition(alpha(in: exportPixels, width: 1170, x: ringTopX, y: ringTopY + 4) == 0)
+                precondition(alpha(in: preview3xPixels, width: 1170, x: ringTopX, y: ringTopY + 4) == 0)
+                precondition(alpha(in: preview1xPixels, width: 1170, x: ringTopX, y: ringTopY + 4) == 255)
+            }
+        }
+
+        // Minimum floor parity: when the 4px floor triggers (e.g. 200x400 @ 3x vs 600x1200 @ 1x),
+        // scaling the floor keeps preview and export identical as well.
+        let smallExport = renderBitmap(backingWidth: 600, backingHeight: 1200, ctmScale: 1,
+                                       logicalWidth: 600, logicalHeight: 1200, renderScale: 1,
+                                       shapes: [arrow, circle, redaction])
+        let smallPreview3x = renderBitmap(backingWidth: 600, backingHeight: 1200, ctmScale: 3,
+                                          logicalWidth: 200, logicalHeight: 400, renderScale: 3,
+                                          shapes: [arrow, circle, redaction])
+        precondition(smallPreview3x == smallExport,
+                     "200x400 @ 3x preview and 600x1200 @ 1x export must keep floor parity")
     }
 
     static func preparedShareItems() {
@@ -487,6 +584,18 @@ struct BetterShotMobileCoreCheck {
         ] {
             precondition(key != BatchCacheKey(selection: selection, target: .generic, options: options))
         }
+    }
+
+    static func relayURLValidation() {
+        precondition(MobileAgentPreferences.validatedRelayURL("") == nil)
+        precondition(MobileAgentPreferences.validatedRelayURL("   ") == nil)
+        precondition(MobileAgentPreferences.validatedRelayURL("relay.example.invalid/v1/batch") == nil)
+        precondition(MobileAgentPreferences.validatedRelayURL("ftp://relay.example.invalid/v1/batch") == nil)
+        precondition(MobileAgentPreferences.validatedRelayURL("https://") == nil)
+        precondition(MobileAgentPreferences.validatedRelayURL("  https://relay.example.invalid/v1/batch  ")?
+            .absoluteString == "https://relay.example.invalid/v1/batch")
+        precondition(MobileAgentPreferences.validatedRelayURL("http://127.0.0.1:8080/v1/batch")?
+            .absoluteString == "http://127.0.0.1:8080/v1/batch")
     }
 
     /// The Agent Toolkit shim: portable files still compile here (the

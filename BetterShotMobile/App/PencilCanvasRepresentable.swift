@@ -117,6 +117,7 @@ struct PencilCanvasRepresentable: UIViewRepresentable {
 struct ShapeCaptureLayer: View {
     let tool: MarkupTool
     let imageSize: CGSize
+    var imageScale: CGFloat = 1
     let annotations: [MarkupAnnotations.Shape]
     let onCommit: (MarkupAnnotations.Shape) -> Void
 
@@ -126,16 +127,18 @@ struct ShapeCaptureLayer: View {
     var body: some View {
         ZStack {
             Canvas { context, size in
-                context.withCGContext {
-                    MarkupAnnotations.render(annotations: annotations, in: $0,
-                                             pixelsWide: size.width, pixelsHigh: size.height)
+                context.withCGContext { cgContext in
+                    MarkupAnnotations.render(annotations: annotations, in: cgContext,
+                                             pixelsWide: size.width, pixelsHigh: size.height,
+                                             scale: imageScale)
+                    if let start, let current, let draft = makeShape(from: start, to: current) {
+                        MarkupAnnotations.render(annotations: [draft], in: cgContext,
+                                                 pixelsWide: size.width, pixelsHigh: size.height,
+                                                 scale: imageScale)
+                    }
                 }
             }
             .accessibilityHidden(true)
-            if let start, let current {
-                previewShape(from: start, to: current)
-                    .stroke(Color.red, style: StrokeStyle(lineWidth: 4, lineCap: .round))
-            }
         }
         .frame(width: max(imageSize.width, 1), height: max(imageSize.height, 1))
         .clipped()
@@ -151,56 +154,34 @@ struct ShapeCaptureLayer: View {
                         start = nil
                         current = nil
                     }
-                    if let origin = start {
-                        appendShape(from: origin, to: value.location)
+                    if let origin = start, let shape = makeShape(from: origin, to: value.location) {
+                        onCommit(shape)
                     }
                 }
         )
         .allowsHitTesting(tool.capturesShapes)
     }
 
-    private func previewShape(from: CGPoint, to: CGPoint) -> Path {
-        var path = Path()
-        switch tool {
-        case .arrow:
-            path.move(to: from)
-            path.addLine(to: to)
-        case .circle:
-            let radius = max(hypot(to.x - from.x, to.y - from.y) / 2, 1)
-            let center = CGPoint(x: (from.x + to.x) / 2, y: (from.y + to.y) / 2)
-            path.addEllipse(in: CGRect(x: center.x - radius, y: center.y - radius,
-                                       width: radius * 2, height: radius * 2))
-        default:
-            path.addRect(rect(from: from, to: to))
-        }
-        return path
-    }
-
-    private func appendShape(from: CGPoint, to: CGPoint) {
+    private func makeShape(from: CGPoint, to: CGPoint) -> MarkupAnnotations.Shape? {
         let width = max(imageSize.width, 1)
         let height = max(imageSize.height, 1)
-        let a = CGPoint(x: min(max(from.x / width, 0), 1), y: min(max(from.y / height, 0), 1))
-        let b = CGPoint(x: min(max(to.x / width, 0), 1), y: min(max(to.y / height, 0), 1))
+        let a = MarkupAnnotations.clampedPoint(CGPoint(x: from.x / width, y: from.y / height))
+        let b = MarkupAnnotations.clampedPoint(CGPoint(x: to.x / width, y: to.y / height))
         switch tool {
         case .arrow:
-            guard a != b else { return }
-            onCommit(.arrow(.init(from: a, to: b)))
+            guard a != b else { return nil }
+            return .arrow(.init(from: a, to: b))
         case .circle:
             let center = CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
             let radius = hypot((b.x - a.x) * width, (b.y - a.y) * height) / (2 * min(width, height))
-            guard radius > 0 else { return }
-            onCommit(.circle(.init(center: center, radius: radius)))
+            guard radius > 0 else { return nil }
+            return .circle(.init(center: center, radius: radius))
         case .redact:
-            let rect = rect(from: a, to: b)
-            guard rect.width > 0.005, rect.height > 0.005 else { return }
-            onCommit(.redaction(.init(rect: rect)))
+            let rect = MarkupAnnotations.clampedUnitRect(from: a, to: b)
+            guard rect.width > 0.005, rect.height > 0.005 else { return nil }
+            return .redaction(.init(rect: rect))
         default:
-            break
+            return nil
         }
-    }
-
-    private func rect(from a: CGPoint, to b: CGPoint) -> CGRect {
-        CGRect(x: min(a.x, b.x), y: min(a.y, b.y),
-               width: abs(b.x - a.x), height: abs(b.y - a.y))
     }
 }

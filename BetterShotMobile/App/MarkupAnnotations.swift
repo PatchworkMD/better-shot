@@ -28,12 +28,29 @@ enum MarkupAnnotations {
         case redaction(Redaction)
     }
 
+    /// Clamps a normalized coordinate to the unit square [0, 1].
+    static func clampedPoint(_ point: CGPoint) -> CGPoint {
+        CGPoint(x: min(max(point.x, 0), 1), y: min(max(point.y, 0), 1))
+    }
+
+    /// Builds a normalized top-left rect between two clamped unit points.
+    static func clampedUnitRect(from a: CGPoint, to b: CGPoint) -> CGRect {
+        let p1 = clampedPoint(a)
+        let p2 = clampedPoint(b)
+        return CGRect(x: min(p1.x, p2.x), y: min(p1.y, p2.y),
+                      width: abs(p2.x - p1.x), height: abs(p2.y - p1.y))
+    }
+
     /// Draws shapes into a CGContext at full resolution. Coordinates are
-    /// normalized 0-1 (top-left origin); stroke weights scale with the
-    /// image so annotations stay legible in compact copies.
+    /// normalized 0-1 (top-left origin); `scale` is the coordinate-space
+    /// scale factor (e.g. `image.scale` when rendering in points, `1` when
+    /// rendering directly in native pixels) so minimum stroke and arrowhead
+    /// floors stay strictly scale-invariant between preview and export.
     static func render(annotations: [Shape], in context: CGContext,
-                       pixelsWide: Double, pixelsHigh: Double) {
-        let stroke = max(4, pixelsWide * 0.004)
+                       pixelsWide: Double, pixelsHigh: Double,
+                       scale: Double = 1) {
+        let resolvedScale = scale > 0 ? scale : 1
+        let stroke = max(4 / resolvedScale, pixelsWide * 0.004)
         for shape in annotations {
             switch shape {
             case .arrow(let arrow):
@@ -45,7 +62,7 @@ enum MarkupAnnotations {
                 context.move(to: from)
                 context.addLine(to: to)
                 context.strokePath()
-                let head = max(stroke * 3, 12)
+                let head = max(stroke * 3, 12 / resolvedScale)
                 let angle = atan2(to.y - from.y, to.x - from.x)
                 for spread in [Double.pi * 0.75, -Double.pi * 0.75] {
                     let tip = CGPoint(x: to.x + cos(angle + spread) * head,

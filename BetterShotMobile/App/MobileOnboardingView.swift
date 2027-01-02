@@ -26,11 +26,13 @@ struct MobileOnboardingView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 12) {
                 ProgressView(value: Double(step.rawValue), total: Double(Step.allCases.count))
                     .accessibilityLabel("Step \(step.rawValue) of \(Step.allCases.count)")
                 Text(step.title)
-                    .font(.largeTitle.bold())
+                    .font(.title2.bold())
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.85)
                     .accessibilityAddTraits(.isHeader)
 
                 switch step {
@@ -40,13 +42,14 @@ struct MobileOnboardingView: View {
                 }
             }
             .frame(maxWidth: 520, alignment: .leading)
-            .padding(20)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
             .frame(maxWidth: .infinity)
         }
         .id(step)
         .safeAreaInset(edge: .bottom) {
             controls
-                .padding(.horizontal, 20)
+                .padding(.horizontal, 16)
                 .padding(.vertical, 8)
                 .frame(maxWidth: .infinity)
                 .background(.regularMaterial)
@@ -56,27 +59,31 @@ struct MobileOnboardingView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button(action: finish) {
-                    Text("Skip").frame(minWidth: 44, minHeight: 44)
+                    Text("Skip")
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
             }
         }
     }
 
     private var reelCard: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
                 Image(systemName: "photo.stack")
-                    .font(.title)
+                    .font(.title2)
                     .foregroundStyle(Color.accentColor)
                     .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 2) {
                     Text("Screenshots appear automatically").font(.headline)
-                    Text("Take a screenshot and open BetterShot to find it in your reel.")
+                    Text("Take a screenshot and open BetterShot to see it here.")
+                        .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
             }
-            Label("BetterShot reads your screenshots on this device and never writes to Photos. Copy stays on this device. Tap Send or Share to deliver a copy.", systemImage: "lock.shield")
-                .font(.subheadline)
+            Label("Reads screenshots on device and never writes to Photos. Copy stays local until you Send or Share.", systemImage: "lock.shield")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
             if store.hasAccess {
                 Label(store.authorization == .limited ? "Limited Photos access enabled" : "Photos access enabled",
                       systemImage: "checkmark.circle.fill")
@@ -98,7 +105,7 @@ struct MobileOnboardingView: View {
                     }
                 } label: {
                     Text(store.authorization == .denied ? "Allow Access in Settings" : "Enable Photos Access")
-                        .frame(minHeight: 44)
+                        .frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(requestingAccess)
@@ -108,9 +115,10 @@ struct MobileOnboardingView: View {
     }
 
     private var redactionCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Smart Auto-Redact detects and covers API keys, emails, phone numbers, and tokens on your device before export.")
-            VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Detects and covers API keys, emails, phone numbers, and tokens on device before export.")
+                .font(.subheadline)
+            VStack(alignment: .leading, spacing: 6) {
                 Label("Example preview", systemImage: autoRedact ? "checkmark.shield.fill" : "shield.slash")
                     .font(.caption.weight(.semibold))
                 ForEach(["API key", "Email", "Phone", "Token"], id: \.self) { field in
@@ -118,7 +126,7 @@ struct MobileOnboardingView: View {
                         if autoRedact {
                             RoundedRectangle(cornerRadius: 3)
                                 .fill(.primary)
-                                .frame(width: 78, height: 12)
+                                .frame(width: 78, height: 11)
                                 .accessibilityLabel("Redacted")
                         } else {
                             Text("Visible").foregroundStyle(.secondary)
@@ -126,38 +134,39 @@ struct MobileOnboardingView: View {
                     }
                 }
             }
-            .font(.subheadline)
-            .padding(12)
+            .font(.footnote)
+            .padding(10)
             .background(.background, in: RoundedRectangle(cornerRadius: 12))
             Toggle("Smart Auto-Redact", isOn: $autoRedact)
                 .frame(minHeight: 44)
-            Text("Compact bundles can be around 85–95% smaller for Claude, ChatGPT, Gemini, and Codex. Savings depend on the screenshot.")
-                .font(.subheadline)
+            Text("Compact bundles are ~85–95% smaller for Claude, ChatGPT, Gemini, and Codex.")
+                .font(.footnote)
                 .foregroundStyle(.secondary)
         }
         .modifier(OnboardingCard())
     }
 
     private var shortcutsCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("In Shortcuts, create a shortcut with BetterShot’s Open BetterShot or Markup Latest Screenshot action. Then assign it to a control you use.")
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Add BetterShot’s Open BetterShot or Markup Latest Screenshot action in Shortcuts, then assign it:")
+                .font(.subheadline)
             shortcutRow("Action Button", icon: "button.programmable",
-                        detail: "On supported iPhones, go to Settings → Action Button → Shortcut and choose your shortcut.")
+                        detail: "Settings → Action Button → Shortcut.")
             shortcutRow("Back Tap", icon: "hand.tap",
-                        detail: "Go to Settings → Accessibility → Touch → Back Tap. Pick Double Tap or Triple Tap, then choose your BetterShot shortcut.")
+                        detail: "Settings → Accessibility → Touch → Back Tap.")
             shortcutRow("Control Center", icon: "switch.2",
-                        detail: "On iOS 18 or later, edit Control Center, tap Add a Control → Shortcut, and choose your BetterShot shortcut.")
+                        detail: "iOS 18+: Add a Control → Shortcut.")
             shortcutRow("Quick Markup", icon: "pencil.tip",
-                        detail: "Tap the reel preview or run Markup Latest Screenshot. Draw with a finger or supported Apple Pencil, then add numbered Voice Pins with 2× detail crops.")
+                        detail: "Draw with finger or Pencil, plus numbered Voice Pins.")
         }
         .modifier(OnboardingCard())
     }
 
     private func shortcutRow(_ title: String, icon: String, detail: String) -> some View {
         Label {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.headline)
-                Text(detail).font(.subheadline).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.subheadline.weight(.semibold))
+                Text(detail).font(.footnote).foregroundStyle(.secondary)
             }
         } icon: {
             Image(systemName: icon)
@@ -167,13 +176,14 @@ struct MobileOnboardingView: View {
     }
 
     private var controls: some View {
-        HStack {
+        HStack(spacing: 12) {
             if let previous = Step(rawValue: step.rawValue - 1) {
                 Button {
                     step = previous
                 } label: {
                     Image(systemName: "chevron.left")
                         .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.bordered)
                 .accessibilityLabel("Back")
@@ -186,6 +196,8 @@ struct MobileOnboardingView: View {
                 }
             } label: {
                 Text(step == .shortcuts ? "Start Using BetterShot" : "Continue")
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
                     .frame(maxWidth: .infinity, minHeight: 44)
             }
             .buttonStyle(.borderedProminent)
@@ -204,7 +216,7 @@ private struct OnboardingCard: ViewModifier {
     func body(content: Content) -> some View {
         content
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(16)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
+            .padding(14)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
     }
 }

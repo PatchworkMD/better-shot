@@ -89,7 +89,7 @@ def main(root):
 
     # Project spec: iOS 17, release version, privacy strings, Bonjour.
     project = (root / PROJECT).read_text()
-    for needed in ["iOS: \"17.0\"", "MARKETING_VERSION: \"0.1.2\"", "CURRENT_PROJECT_VERSION: \"4\"",
+    for needed in ["iOS: \"17.0\"", "MARKETING_VERSION: \"0.1.2\"", "CURRENT_PROJECT_VERSION: \"5\"",
                    "NSBonjourServices"] + INFO_KEYS:
         if needed not in project:
             problems.append(f"{PROJECT}: missing {needed}")
